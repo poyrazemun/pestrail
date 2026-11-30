@@ -104,6 +104,8 @@ jobs:
       # The Claude Desktop extension pins pestrail==VERSION, which now exists on PyPI.
       - name: Build Claude Desktop extension (.mcpb)
         run: python3 .github/scripts/build_mcpb.py "$RUNNER_TEMP/mcpb"
+      - name: Build agent skill (testrail-qa zip)
+        run: python3 .github/scripts/build_skill.py "$RUNNER_TEMP/skill"
       - name: Create draft release with CHANGELOG notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -113,4 +115,5 @@ jobs:
         run: |
           python3 .github/scripts/release_check.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" dist/* "$RUNNER_TEMP/mcpb/pestrail-$VERSION.mcpb" \
+            "$RUNNER_TEMP/skill/pestrail-skill-$VERSION.zip" \
             --draft --verify-tag --title "pestrail $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

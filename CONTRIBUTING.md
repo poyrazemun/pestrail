@@ -34,5 +34,8 @@ pestrail's value is its safety model ([docs/safety.md](docs/safety.md)), so:
   the write-scope check (`scope.py`), and stay hidden in read-only mode.
 - New API methods must exist in the real TestRail API. Test fixtures should mirror real
   response shapes.
+- Renaming a tool or a parameter? Update the agent skill in
+  [skills/testrail-qa/SKILL.md](skills/testrail-qa/SKILL.md) too; `tests/test_skill.py`
+  fails if it names a tool or parameter that doesn't exist.
 - Add tests for every behavior change, and make sure `pytest`, `ruff check`,
   `ruff format --check` and `mypy` pass.

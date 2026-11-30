@@ -112,6 +112,19 @@ The full reference covers timeouts, `.env` files, proxies and corporate TLS:
 Tip: ask the assistant to show you what it will add and wait for your OK. pestrail can't
 remove a result once it's added.
 
+## Optional: the testrail-qa skill
+
+Each [release](https://github.com/poyrazemun/pestrail/releases/latest) also includes
+`pestrail-skill-X.Y.Z.zip`, an agent skill that teaches the assistant pestrail's workflows:
+run summaries, investigating failures, and reporting results with a `dry_run` preview
+first. pestrail works without it.
+
+- **Claude apps:** **Customize > Skills > + > Create skill > Upload a skill**, then choose
+  the zip. Skills need code execution turned on (see
+  [Using Skills in Claude](https://support.claude.com/en/articles/12512180-using-skills-in-claude)).
+- **Claude Code:** unzip it into `~/.claude/skills/`, which gives
+  `~/.claude/skills/testrail-qa/SKILL.md`.
+
 ## Staying up to date
 
 pestrail never checks for updates itself: it only talks to your TestRail.
