@@ -210,7 +210,9 @@ def create_server(config: Config, client: TestRailClient | None = None) -> MCPSe
         name="pestrail",
         title="pestrail (TestRail)",
         instructions=INSTRUCTIONS
-        + f"\nThis server is running in {mode} mode."
+        # The version lets the assistant answer "which pestrail version is running?"
+        # (serverInfo.version reaches the client app, not necessarily the model).
+        + f"\nThis is pestrail {__version__}, running in {mode} mode."
         + _hidden_note(config),
         version=__version__,
         log_level="WARNING",

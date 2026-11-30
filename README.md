@@ -112,6 +112,20 @@ The full reference covers timeouts, `.env` files, proxies and corporate TLS:
 Tip: ask the assistant to show you what it will add and wait for your OK. pestrail can't
 remove a result once it's added.
 
+## Staying up to date
+
+pestrail never checks for updates itself: it only talks to your TestRail.
+
+- **Get notified:** on [GitHub](https://github.com/poyrazemun/pestrail), click
+  **Watch > Custom**, tick **Releases** and apply. Or follow the
+  [release feed](https://github.com/poyrazemun/pestrail/releases.atom).
+- **Check your version:** ask the assistant *"Which pestrail version is running?"*.
+- **Claude Desktop extension:** it doesn't update itself. Download the new
+  `pestrail-X.Y.Z.mcpb` from the [latest release](https://github.com/poyrazemun/pestrail/releases/latest)
+  and open it with Claude Desktop. Your settings are kept.
+- **`uvx`:** keeps using the version it downloaded first. Run `uvx pestrail@latest --version`
+  once to fetch the newest release, then restart your MCP client.
+
 ## More
 
 - [Configuration](https://github.com/poyrazemun/pestrail/blob/main/docs/configuration.md): all settings, `.env` files, proxies/TLS, more

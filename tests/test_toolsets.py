@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+from pestrail import __version__
 from pestrail.client import TestRailClient
 from pestrail.config import ConfigError, load_config, parse_toolsets
 from pestrail.server import create_server
@@ -98,6 +99,16 @@ def test_hidden_tool_cannot_be_called():
     server = build(toolsets=frozenset())
     with pytest.raises(Exception, match="get_milestones"):
         asyncio.run(server.call_tool("get_milestones", {"project_id": 1}))
+
+
+def test_instructions_name_the_running_version_and_mode():
+    # So the assistant can answer "which pestrail version is running?" (update checks).
+    assert f"This is pestrail {__version__}, running in read-write mode." in (
+        build().instructions or ""
+    )
+    assert f"This is pestrail {__version__}, running in read-only mode." in (
+        build(read_only=True).instructions or ""
+    )
 
 
 def test_instructions_name_hidden_groups_only_when_some_are_hidden():

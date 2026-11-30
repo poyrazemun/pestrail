@@ -12,6 +12,7 @@
 | `... is outside TESTRAIL_ALLOWED_RUN_IDS / _PROJECT_IDS` | The write targets a run or project you didn't allow. This is the allowlist working as intended. |
 | `Cannot check result ... no API to look up a single result` | Pass the result's `test_id` too (see [safety](safety.md#limiting-where-writes-can-go)). |
 | Tools don't show up in Claude Desktop | Quit Claude Desktop completely and restart it. Check that the config you edited is the one opened via **Settings > Desktop app > Extensions > Manage > Edit Config**, then check the server log (below). |
+| A new feature or fix is missing | You're on an older pestrail. Ask the assistant which version is running and compare it with the [latest release](https://github.com/poyrazemun/pestrail/releases/latest). The extension and `uvx` don't update themselves; see [Staying up to date](https://github.com/poyrazemun/pestrail#staying-up-to-date). |
 | `uv sync` fails with "Access is denied" (Windows) | A running MCP client or editor extension is using the project's `.venv`. Close it and retry. |
 
 ## Logs
