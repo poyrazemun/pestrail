@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.2.0 (2026-12-01)
+
+Security hardening after an in-depth review, read-only by default, a listing in the official
+MCP Registry, and an optional agent skill.
+
+### Changed (check before updating)
+
+- **pestrail is now read-only unless `TESTRAIL_READ_ONLY=false` is set.** Before, leaving it
+  unset meant write mode. If you use the write tools with a hand-written configuration, add
+  `TESTRAIL_READ_ONLY=false`. The Claude Desktop extension is not affected (its Read-only
+  setting is always passed explicitly).
+- `TESTRAIL_ATTACHMENT_ROOTS` must contain full (absolute) paths. Relative paths depended on
+  the folder your MCP client starts pestrail in.
+
+### Security
+
+- Attachment paths are checked against the attachment folders before anything is opened.
+  Network paths (`\\server\share\...`) are never opened unless they are inside an
+  attachment folder on that same share: on Windows, merely opening one can send your login
+  credentials (NTLM) to that server. Files outside the folders all get the same refusal,
+  so nothing reveals which files exist on the machine.
+- The API key is removed from every tool result and error message, even if a server or
+  proxy echoes the request headers back. Error text from TestRail is cut at 500 characters.
+- Every tool now respects the output size limit (`PESTRAIL_MAX_OUTPUT_CHARS`); a few
+  single-object tools could return more before.
+- A TestRail on the same machine (plain `http://localhost`) is reached without any proxy,
+  so a proxy configured in the environment never sees the API key in clear text.
+- `add_attachment_to_plan_entry` checks that the entry belongs to the plan, so the project
+  write allowlist can't be bypassed with an entry from another plan.
+- HTTP library logs stay quiet even with `PESTRAIL_LOG_LEVEL=DEBUG` (they could contain
+  session cookies), and `${VAR}` in a `.env` file is no longer expanded.
+- Claude Desktop extension: pestrail settings from your environment that the form doesn't
+  offer (e.g. "allow any attachment path") are ignored, folder names containing `;` (`:` on
+  macOS/Linux) are refused, and dependencies are installed as they were when the release
+  was published.
+- Releases: the files are built in a separate job that runs no tests, with the build
+  backend and uv pinned (the build backend by hash); Dependabot waits 7 days before
+  proposing a new release of a dependency.
+- Converting large rich-text fields no longer blocks other requests.
+
+### Added
+
+- Listed in the official MCP Registry as `io.github.poyrazemun/pestrail` (read by
+  directories such as GitHub's MCP page). Published by the release workflow with a
+  short-lived GitHub token, after validating the registry metadata.
+- `pestrail-skill-X.Y.Z.zip` on every GitHub Release: an optional "testrail-qa" agent skill
+  with pestrail's QA workflows (run summary, investigating failures, reporting results with
+  a `dry_run` preview first).
+- The assistant can tell which pestrail version is running (it's in the server
+  instructions), and the README explains how to stay up to date.
+
 ## 1.1.0 (2026-11-26)
 
 A one-call run overview, fewer tools when you don't need them all, and write limits in the
