@@ -33,12 +33,29 @@ def _load_dotenv() -> None:
         return
     from dotenv import dotenv_values
 
-    applied, ignored = apply_env_file(dotenv_values(path), os.environ)
+    # interpolate=False: a value like ${TESTRAIL_API_KEY} stays literal text, so a setting
+    # can never copy the key into a field whose validation error is printed.
+    applied, ignored = apply_env_file(dotenv_values(path, interpolate=False), os.environ)
     log = logging.getLogger("pestrail")
     if applied:
         log.info("Loaded %s from %s", ", ".join(sorted(applied)), path)
     if ignored:
         log.warning("Ignored non-pestrail keys in %s: %s", path, ", ".join(sorted(ignored)))
+
+
+#: Libraries whose logs stay at WARNING or above, even with PESTRAIL_LOG_LEVEL=DEBUG: httpx
+#: logs every request URL at INFO, and httpcore's DEBUG output includes response headers
+#: (e.g. Set-Cookie session cookies).
+QUIET_LOGGERS = ("httpx", "httpcore")
+
+
+def configure_logging(level: str) -> None:
+    """Diagnostics go to stderr only (stdout carries the MCP protocol)."""
+    logging.basicConfig(
+        level=level, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(max(logging.WARNING, logging.getLogger().level))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -54,13 +71,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    logging.basicConfig(
-        level=args.log_level,
-        stream=sys.stderr,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-    # httpx logs every request URL at INFO; keep that out of normal logs.
-    logging.getLogger("httpx").setLevel(max(logging.WARNING, logging.getLogger().level))
+    configure_logging(args.log_level)
 
     from .config import ConfigError, env_file_location, load_config
 

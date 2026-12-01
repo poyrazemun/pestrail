@@ -9,8 +9,8 @@ All settings are environment variables, normally set in your MCP client's `env` 
 | `TESTRAIL_URL` | yes | Instance URL, e.g. `https://your-company.testrail.io`. A trailing `/` or a pasted `/index.php?/api/v2` is stripped. Must not contain credentials. Must be `https://` (`http://` only for `localhost` or with `TESTRAIL_ALLOW_HTTP`). |
 | `TESTRAIL_USERNAME` | yes | Email of the TestRail user pestrail acts as. |
 | `TESTRAIL_API_KEY` | yes | API key from **My Settings > API Keys**. Only ever sent via HTTP Basic auth. pestrail never logs, prints, returns or puts it in URLs. |
-| `TESTRAIL_READ_ONLY` | no | `true` registers only the read tools. Default `false`. |
-| `TESTRAIL_ATTACHMENT_ROOTS` | write mode | Folders attachments may be uploaded from (`;`-separated on Windows, `:` on macOS/Linux). Required in write mode unless `TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH=true`. |
+| `TESTRAIL_READ_ONLY` | no | `true` registers only the read tools. **Default `true`** (unset or empty = read-only); set `false` to enable the write tools. |
+| `TESTRAIL_ATTACHMENT_ROOTS` | write mode | Folders attachments may be uploaded from, as full paths (`;`-separated on Windows, `:` on macOS/Linux). Required in write mode unless `TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH=true`. Network paths (`\\server\share`) only work inside a root on that same share. |
 | `TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH` | no | `true` allows uploading any readable file when no roots are set. **The assistant could then upload secrets** such as `~/.ssh/id_rsa`. Default `false`. |
 | `TESTRAIL_ALLOWED_PROJECT_IDS` | no | Comma-separated project IDs (e.g. `1,P3`). Writes may only target these projects. |
 | `TESTRAIL_ALLOWED_RUN_IDS` | no | Comma-separated run IDs (e.g. `R56,78`). Writes may only target these runs. |
@@ -43,6 +43,7 @@ between installers. The Microsoft Store version keeps it in its own app-data fol
         "TESTRAIL_URL": "https://your-company.testrail.io",
         "TESTRAIL_USERNAME": "qa-assistant@your-company.com",
         "TESTRAIL_API_KEY": "your-api-key",
+        "TESTRAIL_READ_ONLY": "false",
         "TESTRAIL_ATTACHMENT_ROOTS": "C:\\Users\\you\\test-artifacts;D:\\ci-logs",
         "TESTRAIL_ALLOWED_PROJECT_IDS": "3",
         "PESTRAIL_ENV_FILE": "none"
@@ -66,6 +67,7 @@ claude mcp add testrail --scope user `
   -e TESTRAIL_URL=https://your-company.testrail.io `
   -e TESTRAIL_USERNAME=qa-assistant@your-company.com `
   -e TESTRAIL_API_KEY=your-api-key `
+  -e TESTRAIL_READ_ONLY=false `
   -e "TESTRAIL_ATTACHMENT_ROOTS=C:\Users\you\test-artifacts;D:\ci-logs" `
   -e PESTRAIL_ENV_FILE=none `
   -- uvx pestrail

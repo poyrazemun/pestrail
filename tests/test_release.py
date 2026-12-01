@@ -196,7 +196,7 @@ def test_release_permissions_are_minimal():
     text = (WORKFLOWS / "release.yml").read_text("utf-8").replace("\r\n", "\n")
     assert re.search(r"^permissions: \{\}$", text, re.MULTILINE)  # nothing by default
     jobs = _release_jobs()
-    assert set(jobs) == {"build", "publish", "draft-release", "publish-registry"}
+    assert set(jobs) == {"check", "build", "publish", "draft-release", "publish-registry"}
     # OIDC tokens only where something is published: PyPI and the MCP Registry.
     with_oidc = {name for name, block in jobs.items() if "id-token: write" in block}
     assert with_oidc == {"publish", "publish-registry"}
@@ -219,4 +219,53 @@ def test_registry_publish_runs_after_pypi_with_a_verified_publisher():
 
 
 def test_registry_validation_runs_before_anything_is_uploaded():
-    assert "registry_validate.py server.json" in _release_jobs()["build"]
+    assert "registry_validate.py server.json" in _release_jobs()["check"]
+
+
+def test_release_is_built_in_a_clean_job_with_a_pinned_backend():
+    jobs = _release_jobs()
+    build = jobs["build"]
+    assert "needs: check" in build
+    # Nothing from the test run happens where the published files are built.
+    for forbidden in ("uv sync", "uv run", "pytest", "enable-cache: true"):
+        assert forbidden not in build, forbidden
+    assert "uv build --build-constraints .github/build-constraints.txt --require-hashes" in build
+    assert "uv run pytest" in jobs["check"] and "uv build" not in jobs["check"]
+    assert "needs: build" in jobs["publish"]
+
+
+def test_build_constraints_pin_every_backend_package_with_hashes():
+    text = (ROOT / ".github" / "build-constraints.txt").read_text("utf-8")
+    requirements = re.findall(r"^([A-Za-z0-9_.-]+)==(\S+) \\$", text, re.MULTILINE)
+    names = {name for name, _ in requirements}
+    assert "hatchling" in names and len(requirements) >= 2  # backend plus its dependencies
+    blocks = re.split(r"^(?=[A-Za-z0-9_.-]+==)", text, flags=re.MULTILINE)[1:]
+    assert all(re.search(r"--hash=sha256:[0-9a-f]{64}", block) for block in blocks)
+    assert not re.search(r"(?i)users[\\/]|scratchpad|\btmp\b", text)  # no local paths
+    # uv sync uses the same backend version as the release build.
+    pyproject = (ROOT / "pyproject.toml").read_text("utf-8")
+    version = dict(requirements)["hatchling"]
+    assert f'build-constraint-dependencies = ["hatchling=={version}"]' in pyproject
+
+
+@pytest.mark.parametrize("workflow", sorted(WORKFLOWS.glob("*.yml")), ids=lambda p: p.name)
+def test_uv_is_pinned_everywhere(workflow):
+    lines = workflow.read_text("utf-8").replace("\r\n", "\n").splitlines()
+    for i, line in enumerate(lines):
+        if "uses: astral-sh/setup-uv@" not in line:
+            continue
+        step = []  # this step's own lines: until the next step ("- ") or a shallower key
+        indent = len(line) - len(line.lstrip(" -"))
+        for following in lines[i + 1 :]:
+            stripped = following.lstrip(" ")
+            if stripped.startswith("- ") or len(following) - len(stripped) < indent:
+                break
+            step.append(following)
+        assert any(re.fullmatch(r'\s+version: "\d+\.\d+\.\d+"(\s+#.*)?', s) for s in step), (
+            f"{workflow.name}: setup-uv without a pinned uv version"
+        )
+
+
+def test_dependabot_waits_before_proposing_new_releases():
+    text = (ROOT / ".github" / "dependabot.yml").read_text("utf-8")
+    assert text.count("package-ecosystem:") == text.count("default-days: 7") == 2

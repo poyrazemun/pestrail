@@ -21,12 +21,12 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
 from . import __version__
-from .config import Config
+from .config import Config, is_loopback
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +198,9 @@ def build_ssl_context(config: Config) -> ssl.SSLContext:
 
 
 _MAX_ERROR_DETAIL = 300
+#: Longest error text taken from a TestRail response (a hostile or broken server could send
+#: megabytes, which would bypass the output budget).
+MAX_ERROR_MESSAGE_CHARS = 500
 
 
 def describe_network_error(method: str, exc: httpx.HTTPError, secret: str) -> str:
@@ -275,6 +278,9 @@ class TestRailClient:
             follow_redirects=False,
             verify=build_ssl_context(config),
             transport=transport,
+            # A TestRail on this machine (http allowed only here) is reached directly: an
+            # HTTP_PROXY from the environment would otherwise receive the API key in clear.
+            trust_env=not is_loopback(urlsplit(config.url).hostname),
         )
         self._status_cache: list[dict[str, Any]] | None = None
         self._status_cache_at: float = 0.0
@@ -471,6 +477,8 @@ class TestRailClient:
                 message = str(body.get("error") or "")
         except ValueError:
             pass
+        if len(message) > MAX_ERROR_MESSAGE_CHARS:  # TestRail's text, kept short
+            message = message[:MAX_ERROR_MESSAGE_CHARS] + "..."
         if 300 <= status < 400:
             message = (
                 "TestRail redirected the request. Check TESTRAIL_URL "
@@ -524,7 +532,7 @@ class TestRailClient:
         key: str,
         params: Params | None = None,
         max_items: int = DEFAULT_MAX_ITEMS,
-        stop: Callable[[list[Any]], bool] | None = None,
+        stop: Callable[[list[Any]], bool | Awaitable[bool]] | None = None,
     ) -> tuple[list[Any], bool]:
         """Follow ``_links.next`` until exhausted, ``max_items`` reached, or ``stop``.
 
@@ -534,6 +542,7 @@ class TestRailClient:
 
         ``stop(collected)`` is checked after each page; returning True ends the walk early
         (e.g. once the caller's output budget is full), saving API calls and rate limit.
+        It may be async (e.g. to shape items in a worker thread).
 
         Returns (items, truncated).
         """
@@ -557,8 +566,12 @@ class TestRailClient:
                 return collected[:max_items], True
             if not more:
                 return collected, False
-            if stop is not None and stop(collected):
-                return collected, True
+            if stop is not None:
+                done = stop(collected)
+                if not isinstance(done, bool):
+                    done = await done
+                if done:
+                    return collected, True
             offset += len(items)
 
     async def get_statuses(self, *, refresh: bool = False) -> list[dict[str, Any]]:

@@ -55,6 +55,8 @@ path = "src/pestrail/__init__.py"
 # The version is read from __init__.py (dynamic), so uv must rebuild the project's
 # metadata when that file changes, not only when pyproject.toml does.
 cache-keys = [{ file = "pyproject.toml" }, { file = "src/pestrail/__init__.py" }]
+# Same build backend version as release builds (.github/build-constraints.txt adds hashes).
+build-constraint-dependencies = ["hatchling==1.33.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pestrail"]

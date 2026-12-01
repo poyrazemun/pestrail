@@ -20,23 +20,44 @@ BASE_ENV = {
     "TESTRAIL_URL": "https://testrail.invalid/",
     "TESTRAIL_USERNAME": "qa@example.invalid",
     "TESTRAIL_API_KEY": "secret-key",
-    # Most unit tests opt into unrestricted uploads; fail-closed startup is covered separately.
+    # Most unit tests use write mode with unrestricted uploads; the fail-closed defaults
+    # (read-only, roots required for writes) are covered separately.
+    "TESTRAIL_READ_ONLY": "false",
     "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH": "true",
 }
+REQUIRED_ONLY = {k: BASE_ENV[k] for k in ("TESTRAIL_URL", "TESTRAIL_USERNAME", "TESTRAIL_API_KEY")}
 
 
 def test_loads_required_and_defaults(tmp_path: Path):
     root = tmp_path / "artifacts"
     root.mkdir()
-    env = {k: v for k, v in BASE_ENV.items() if k != "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH"}
-    cfg = load_config({**env, "TESTRAIL_ATTACHMENT_ROOTS": str(root)})
+    cfg = load_config({**REQUIRED_ONLY, "TESTRAIL_ATTACHMENT_ROOTS": str(root)})
     assert cfg.url == "https://testrail.invalid"
     assert cfg.username == "qa@example.invalid"
     assert cfg.api_key.get() == "secret-key"
-    assert cfg.read_only is False
+    assert cfg.read_only is True  # fail closed: writes only when asked for
     assert cfg.attachment_roots == (root.resolve(),)
     assert cfg.allow_any_attachment_path is False
     assert cfg.timeout == 30.0
+
+
+@pytest.mark.parametrize(
+    ("value", "read_only"),
+    [(None, True), ("", True), ("  ", True), ("true", True), ("false", False), ("0", False)],
+)
+def test_read_only_unless_explicitly_turned_off(value, read_only):
+    env = {**REQUIRED_ONLY, "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH": "true"}
+    if value is not None:
+        env["TESTRAIL_READ_ONLY"] = value
+    assert load_config(env).read_only is read_only
+
+
+def test_relative_attachment_roots_are_refused(tmp_path: Path, monkeypatch):
+    (tmp_path / "logs").mkdir()
+    monkeypatch.chdir(tmp_path)  # "logs" exists relative to the working directory...
+    with pytest.raises(ConfigError, match="must be a full"):  # ...but is still refused
+        load_config({**BASE_ENV, "TESTRAIL_ATTACHMENT_ROOTS": "logs"})
+    assert load_config({**BASE_ENV, "TESTRAIL_ATTACHMENT_ROOTS": str(tmp_path / "logs")})
 
 
 def test_write_mode_requires_attachment_roots_or_opt_in():

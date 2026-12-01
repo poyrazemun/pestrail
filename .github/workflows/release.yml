@@ -17,8 +17,8 @@ concurrency:
 # Actions are pinned to full commit SHAs (a moved tag can't change what runs);
 # Dependabot (github-actions) proposes updates and keeps the version comments current.
 jobs:
-  build:
-    name: Check, test and build
+  check:
+    name: Check and test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -43,6 +43,7 @@ jobs:
         run: python3 .github/scripts/registry_validate.py server.json
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.7" # pinned uv (update deliberately, like the actions)
           python-version: "3.14"
           enable-cache: false # release builds never reuse a cache
       - name: Install (locked)
@@ -53,11 +54,32 @@ jobs:
           uv run ruff format --check .
           uv run mypy
           uv run pytest
-      - name: Build
-        run: uv build --out-dir dist
+
+  # A fresh machine that only builds: no dev tools are installed and no test code runs
+  # here, so nothing from the test run can touch what is published. The build backend
+  # (hatchling and its dependencies) is pinned with hashes.
+  build:
+    name: Build
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.7"
+          python-version: "3.14"
+          enable-cache: false
+      - name: Build (hash-pinned build backend)
+        run: uv build --build-constraints .github/build-constraints.txt --require-hashes --out-dir dist
       - name: dist holds exactly this version's sdist and wheel
         env:
-          VERSION: ${{ steps.check.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           ls -l dist
           expected="$(printf '%s\n' "pestrail-$VERSION.tar.gz" "pestrail-$VERSION-py3-none-any.whl" | LC_ALL=C sort)"
@@ -105,8 +127,12 @@ jobs:
           name: dist
           path: dist/
       # The Claude Desktop extension pins pestrail==VERSION, which now exists on PyPI.
+      # --exclude-newer = now (after the upload): users get the dependencies as they are
+      # at release time, never a version published later.
       - name: Build Claude Desktop extension (.mcpb)
-        run: python3 .github/scripts/build_mcpb.py "$RUNNER_TEMP/mcpb"
+        run: |
+          python3 .github/scripts/build_mcpb.py "$RUNNER_TEMP/mcpb" \
+            --exclude-newer "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       - name: Build agent skill (testrail-qa zip)
         run: python3 .github/scripts/build_skill.py "$RUNNER_TEMP/skill"
       - name: Create draft release with CHANGELOG notes

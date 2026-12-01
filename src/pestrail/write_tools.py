@@ -493,10 +493,23 @@ def register(reg: Registry) -> None:
         """Upload a local file and attach it to an entry (group of runs) in a test plan."""
         pid = parse_id(plan_id, "plan")
         await _scope(plan_id=pid)
+        entry = entry_id.strip()
+        client.build_url("add_attachment_to_plan_entry", (pid, entry))  # ID format, no request
+        # The write scope is checked through the plan, so the entry must really be in it:
+        # otherwise an entry of a plan in another project could be targeted.
+        plan = await client.get("get_plan", pid)
+        entries = (plan or {}).get("entries") or [] if isinstance(plan, dict) else []
+        if not any(
+            str(e.get("id", "")).lower() == entry.lower() for e in entries if isinstance(e, dict)
+        ):
+            raise TestRailError(
+                f"Entry {entry!r} is not part of plan {pid}. Use get_plan({pid}) to see its "
+                "entries and their IDs."
+            )
         return await _upload_or_preview(
             "add_attachment_to_plan_entry",
             pid,
-            entry_id.strip(),
+            entry,
             file_path=file_path,
             dry_run=dry_run,
         )

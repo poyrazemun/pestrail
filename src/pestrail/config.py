@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
 import ipaddress
 import math
@@ -10,7 +11,7 @@ import ssl
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .toolsets import ALL, CORE, TOOLSETS
 
@@ -68,7 +69,7 @@ class Config:
     url: str
     username: str = field(repr=False)
     api_key: Secret = field(repr=False, hash=False)
-    read_only: bool = False
+    read_only: bool = True  # fail closed; load_config: TESTRAIL_READ_ONLY=false for writes
     attachment_roots: tuple[Path, ...] = ()
     #: When True and attachment_roots is empty, any readable file may be uploaded.
     #: Must be set explicitly; write mode refuses to start with neither roots nor this flag.
@@ -87,7 +88,26 @@ class Config:
     toolsets: frozenset[str] = frozenset(TOOLSETS)
 
 
-def _is_loopback(host: str | None) -> bool:
+#: What replaces the API key wherever it would otherwise leave the server.
+REDACTED = "********"
+#: Shorter raw values (e.g. a short password used instead of an API key) are not redacted
+#: as plain text, because replacing a few common characters would garble normal output;
+#: their Basic-auth (Base64) form is always long enough and still redacted.
+MIN_REDACT_CHARS = 6
+
+
+def secret_forms(config: Config) -> tuple[str, ...]:
+    """Every form the API key travels in: as is, URL-encoded, and as the Basic-auth value."""
+    key = config.api_key.get()
+    if not key:
+        return ()
+    basic = base64.b64encode(f"{config.username}:{key}".encode()).decode("ascii")
+    forms = {key, quote(key, safe=""), basic}
+    usable = (form for form in forms if len(form) >= MIN_REDACT_CHARS)
+    return tuple(sorted(usable, key=len, reverse=True))  # longest first
+
+
+def is_loopback(host: str | None) -> bool:
     if not host:
         return False
     if host.lower() == "localhost":
@@ -122,7 +142,7 @@ def normalize_url(raw: str, *, allow_http: bool = False) -> str:
         raise ConfigError(
             "TESTRAIL_URL must be the base address of your instance, without '?' or '#'."
         )
-    if parts.scheme == "http" and not allow_http and not _is_loopback(parts.hostname):
+    if parts.scheme == "http" and not allow_http and not is_loopback(parts.hostname):
         raise ConfigError(
             "TESTRAIL_URL uses plain http://, which would send your API key unencrypted. "
             "Use https://, or set TESTRAIL_ALLOW_HTTP=true if you accept the risk "
@@ -151,6 +171,12 @@ def parse_roots(raw: str | None) -> tuple[Path, ...]:
         if not part:
             continue
         root = Path(part).expanduser()
+        if not root.is_absolute():
+            # A relative root would depend on the folder the MCP client starts pestrail in,
+            # which nobody controls (and differs between clients).
+            raise ConfigError(
+                f"TESTRAIL_ATTACHMENT_ROOTS entry must be a full (absolute) path: {part!r}"
+            )
         try:
             resolved = root.resolve(strict=True)
         except (OSError, RuntimeError) as exc:
@@ -323,7 +349,13 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             + ". See .env.example or the README for setup."
         )
     allow_http = parse_bool("TESTRAIL_ALLOW_HTTP", env.get("TESTRAIL_ALLOW_HTTP"))
-    read_only = parse_bool("TESTRAIL_READ_ONLY", env.get("TESTRAIL_READ_ONLY"))
+    # Fail closed: write tools only when explicitly asked for (TESTRAIL_READ_ONLY=false).
+    raw_read_only = env.get("TESTRAIL_READ_ONLY")
+    read_only = (
+        True
+        if raw_read_only is None or not raw_read_only.strip()
+        else parse_bool("TESTRAIL_READ_ONLY", raw_read_only)
+    )
     attachment_roots = parse_roots(env.get("TESTRAIL_ATTACHMENT_ROOTS"))
     allow_any_attachment_path = parse_bool(
         "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH", env.get("TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH")

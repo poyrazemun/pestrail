@@ -1,5 +1,6 @@
 """Read-only MCP tools, registered in both modes (unless their tool group is turned off)."""
 
+import asyncio
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -225,19 +226,22 @@ async def list_page(
         if offset:
             params["offset"] = offset
         # Stop requesting pages once the shaped items already exceed the output budget:
-        # anything beyond it would be fetched only to be discarded.
-        used = [_ENVELOPE_CHARS, 0]  # [characters so far, items measured]
+        # anything beyond it would be fetched only to be discarded. Items are shaped once,
+        # in a worker thread, and reused below.
+        shaped_so_far: list[dict[str, Any]] = []
+        used = [_ENVELOPE_CHARS]
 
-        def budget_full(collected: list[Any]) -> bool:
-            while used[1] < len(collected):
-                used[0] += len(compact(shape(collected[used[1]]))) + 2
-                used[1] += 1
+        async def budget_full(collected: list[Any]) -> bool:
+            new = await shape_all(shape, collected[len(shaped_so_far) :])
+            used[0] += sum(len(compact(s)) + 2 for s in new)
+            shaped_so_far.extend(new)
             return used[0] > budget
 
         items, truncated = await client.get_all(
             method, *path_args, key=key, params=params, max_items=max_items, stop=budget_full
         )
-        shaped = [shape(i) for i in items]
+        shaped = shaped_so_far[: len(items)]
+        shaped += await shape_all(shape, items[len(shaped) :])
         kept = fit_to_budget(shaped, budget)
         cut_by_budget = kept < len(shaped)
         shaped = shaped[:kept]
@@ -266,16 +270,26 @@ async def list_page(
     if not meta.get("paginated"):
         # TestRail < 6.7 returns bare lists and ignores limit/offset, so the whole list
         # came back; page it client-side.
-        return page_locally(
+        return await page_locally(
             reg, items, key=key, shape=shape, limit=limit, offset=offset, budget_hint=budget_hint
         )
-    return _page_out(
+    return await _page_out(
         reg, items, bool(meta.get("has_more")), key=key, shape=shape, offset=offset,
         budget_hint=budget_hint,
     )  # fmt: skip
 
 
-def page_locally(
+async def shape_all(
+    shape: Callable[[dict[str, Any]], dict[str, Any]], items: list[Any]
+) -> list[dict[str, Any]]:
+    """Shape items in a worker thread: turning large rich-text HTML into Markdown is CPU
+    work that would otherwise stall every other request on the event loop."""
+    if not items:
+        return []
+    return await asyncio.to_thread(lambda: [shape(i) for i in items])
+
+
+async def page_locally(
     reg: "Registry",
     items: list[Any],
     *,
@@ -293,13 +307,13 @@ def page_locally(
     """
     total = len(items)
     end = offset + limit if limit else total
-    return _page_out(
+    return await _page_out(
         reg, items[offset:end], end < total, key=key, shape=shape, offset=offset,
         budget_hint=budget_hint, fetch_all_hint=fetch_all_hint, reserve=reserve,
     )  # fmt: skip
 
 
-def _page_out(
+async def _page_out(
     reg: "Registry",
     items: list[Any],
     has_more: bool,
@@ -313,7 +327,7 @@ def _page_out(
 ) -> dict[str, Any]:
     """Shape one page, cut it to the output budget and describe how to continue."""
     budget = reg.config.max_output_chars
-    shaped = [shape(i) for i in items]
+    shaped = await shape_all(shape, items)
     kept = fit_to_budget(shaped, budget - reserve)
     cut_by_budget = kept < len(shaped)
     if cut_by_budget:
@@ -513,7 +527,8 @@ def register(reg: "Registry") -> None:
         Rich-text fields (description, steps, expected, preconditions) are made readable.
         """
         case = await client.get("get_case", parse_id(case_id, "case"))
-        return single(sh.detail(case, fmt=text_format), text_format)
+        detail = await asyncio.to_thread(sh.detail, case, fmt=text_format)
+        return single(detail, text_format)
 
     @reg.read
     async def get_history_for_case(
@@ -794,7 +809,7 @@ def register(reg: "Registry") -> None:
             max_items=max_items,
         )
         mine = [t for t in items if isinstance(t, dict) and t.get("assignedto_id") in wanted]
-        out = page_locally(
+        out = await page_locally(
             reg, mine, key="tests", shape=shape, limit=limit, offset=offset,
             fetch_all_hint=False,
         )  # fmt: skip
@@ -864,7 +879,7 @@ def register(reg: "Registry") -> None:
         def shape(t: dict[str, Any]) -> dict[str, Any]:
             return sh.with_status(sh.pick(t, SUMMARY_TEST_FIELDS), labels)
 
-        page = page_locally(
+        page = await page_locally(
             reg, attention, key="tests", shape=shape, limit=None, offset=offset,
             fetch_all_hint=False, reserve=len(compact(summary)),
         )  # fmt: skip
@@ -893,7 +908,8 @@ def register(reg: "Registry") -> None:
         """
         labels = await reg.status_labels()
         test = await client.get("get_test", parse_id(test_id, "test"))
-        return single(sh.with_status(sh.detail(test, fmt=text_format), labels), text_format)
+        detail = await asyncio.to_thread(sh.detail, test, fmt=text_format)
+        return single(sh.with_status(detail, labels), text_format)
 
     # ------------------------------------------------------------------ results
 
@@ -949,7 +965,7 @@ def register(reg: "Registry") -> None:
                 max_items=RESULT_LOOKUP_MAX,
                 stop=lambda collected: any(is_match(r) for r in collected),  # stop once found
             )
-            match = [shape(r) for r in found if is_match(r)]
+            match = await shape_all(shape, [r for r in found if is_match(r)])
             out: dict[str, Any] = {
                 "results": match,
                 "paging": {"offset": 0, "returned": len(match), "has_more": False},

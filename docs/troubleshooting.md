@@ -4,6 +4,9 @@
 |---|---|
 | Won't start: `TESTRAIL_ATTACHMENT_ROOTS is required...` | Write mode needs attachment roots. Set them, or use `TESTRAIL_READ_ONLY=true`. |
 | Won't start: `Missing required environment variable(s)` | A value is missing from the `env` block. A `.env` in the working directory is never loaded (see [configuration](configuration.md#env-files)). |
+| No write tools (e.g. after updating to 1.2.0) | pestrail is read-only unless `TESTRAIL_READ_ONLY=false` is set. Before 1.2.0, leaving it unset meant write mode. |
+| Won't start: `... must be a full (absolute) path` | Write each `TESTRAIL_ATTACHMENT_ROOTS` folder as a full path, e.g. `C:\Users\you\test-artifacts`. |
+| `File ... is outside the allowed attachment directories` | The file isn't inside a `TESTRAIL_ATTACHMENT_ROOTS` folder. Network paths (`\\server\share`) need a root on that same share. |
 | Won't start: `... entry does not exist` | A path in `TESTRAIL_ATTACHMENT_ROOTS` doesn't exist. Placeholder paths copied from `.env.example` cause this too. |
 | `401 Authentication failed` | Wrong email or API key, or the API isn't enabled (**Administration > Site Settings > API**). |
 | `403 Permission denied` | The user's role lacks the permission or project access. For user lookups, give the assistant your user ID instead. |
