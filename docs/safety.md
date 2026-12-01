@@ -8,13 +8,13 @@ misconfiguration doesn't cause damage.
 |---|---|
 | **API method allowlist** | The HTTP client only calls TestRail methods listed in `READ_METHODS` / `WRITE_METHODS` ([client.py](../src/pestrail/client.py)). Any other method raises before a request is built. Tests fail if a `delete_*`, `close_*`, `update_*`, `move_*` or `copy_*` method is ever added. |
 | **Additive writes only** | The only writes are new results and new attachments. Nothing is deleted, edited or closed. |
-| **Read-only mode** | `TESTRAIL_READ_ONLY=true` doesn't register write tools at all, and the client also refuses write methods. |
+| **Read-only mode** | The default: write tools are registered only with `TESTRAIL_READ_ONLY=false`. In read-only mode they don't exist at all, and the client also refuses write methods. |
 | **Attachment roots** | Write mode refuses to start without `TESTRAIL_ATTACHMENT_ROOTS`, so files can only come from folders you chose. |
 | **Write allowlists** | Optional `TESTRAIL_ALLOWED_PROJECT_IDS` / `TESTRAIL_ALLOWED_RUN_IDS` confine writes. |
 | **Input limits** | Sizes are capped (see [Limits](#limits)). Bulk calls validate every entry before sending anything. |
 | **Dry run** | Every write tool takes `dry_run=true`: all checks above run (including the allowlist lookups), and the exact request is returned instead of sent. |
-| **Secrets** | The API key is never logged, returned or put in URLs, and is redacted from error messages. |
-| **Safe configuration** | No implicit `.env` from the working directory, plain `http://` refused, OS trust store for TLS. |
+| **Secrets** | The API key is never logged, returned or put in URLs, and is removed from every result and error message. HTTP library logs stay at WARNING even in DEBUG mode. |
+| **Safe configuration** | No implicit `.env` from the working directory (and no `${VAR}` expansion in it), plain `http://` refused except for a TestRail on the same machine (reached without any proxy), OS trust store for TLS. The Claude Desktop extension ignores pestrail settings from your environment that its form doesn't offer. |
 
 ## Limiting where writes can go
 
@@ -33,12 +33,22 @@ set, a write must satisfy both.
 
 Files are read from the machine running pestrail. pestrail:
 
-- resolves the path fully (symlinks and `..`) **before** checking it against the roots;
-- resolves relative paths against the roots, never against the server's working directory;
+- decides whether a path is inside the roots **before** opening anything, and answers the
+  same for every file outside them, so nothing reveals which files exist elsewhere;
+- never opens network paths (`\\server\share\...`) outside a root on that same share: on
+  Windows, merely opening one can send your login credentials (NTLM) to that server;
+- resolves the path fully (symlinks, junctions, `..`, 8.3 short names) and checks it again,
+  so a link inside a root that points outside it is refused;
+- resolves relative paths against the roots, never against the server's working directory,
+  and requires the roots themselves to be full paths;
 - accepts only existing regular files up to TestRail's 256 MB limit;
 - in `add_result_with_attachments`, checks every file **before** creating the result, so a
   bad path creates nothing. If an upload fails afterwards, the response lists exactly what
   succeeded; nothing is rolled back, because nothing can be deleted.
+
+Choose roots that only you (and tools you trust) can write to. A process that can write
+into a root could swap a file between pestrail's check and the upload, or place a hard link
+there; pestrail itself never writes files.
 
 ## Limits
 
@@ -53,7 +63,9 @@ Files are read from the machine running pestrail. pestrail:
 | `fetch_all` | 1,000 items by default, `max_items` up to 5,000 |
 | TestRail response size | 20 MB (refused while streaming, never fully loaded) |
 | Attachment content | Never downloaded or read: attachments are only listed (name, type, size). `get_attachment` is not in the method allowlist |
-| Tool response size | 40,000 characters per response by default (`PESTRAIL_MAX_OUTPUT_CHARS`); larger list pages continue via `paging.next_offset`, an oversized case/test has its longest texts cut |
+| Tool response size | 40,000 characters per response by default (`PESTRAIL_MAX_OUTPUT_CHARS`), for every tool: larger list pages continue via `paging.next_offset`, an oversized object has its longest texts cut and then its largest lists shortened, with a note |
+| TestRail error text | Cut at 500 characters |
+| API key | Never in logs or tool output: it is removed (`********`) from every result and error, even if a server echoes the request headers back |
 | Result comments | Rich-text HTML converted to Markdown, then cut at 2,000 characters by default (`comment_max_chars`, up to 50,000, or `full_comment=true`) |
 | Rate limiting (HTTP 429) | Follows `Retry-After`: up to 3 retries and 30 s in total. A longer requested wait fails right away and says how long. |
 
@@ -71,6 +83,10 @@ These follow from the design and are worth knowing before you enable writes:
 - **Added results and attachments can't be removed through pestrail.** Remove mistakes in
   TestRail itself.
 - **Uploads are read fully into memory** (up to 256 MB per file) before sending.
+- **Dependencies are installed at setup time.** The Claude Desktop extension installs the
+  dependency versions that existed when its release was published (newer ones are never
+  picked up). `uvx pestrail` installs the newest matching versions when it first runs; pin
+  them yourself (e.g. `uvx --exclude-newer <date> pestrail`) if you need the same guarantee.
 
 ## Recommended TestRail setup
 

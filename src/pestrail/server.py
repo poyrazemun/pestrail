@@ -14,9 +14,10 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from . import __version__
 from .client import TestRailClient, TestRailError
-from .config import Config
+from .config import REDACTED, Config, secret_forms
 from .schema import slim_schema
 from .serialize import to_json_text
+from .shaping import bound_output
 from .toolsets import TOOLSETS, group_of
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,17 @@ class Registry:
         self.tool_names: list[str] = []
         #: Tools left out because their group is not in config.toolsets.
         self.hidden_tools: list[str] = []
+        self._secrets = secret_forms(config)
+
+    def redact(self, text: str) -> str:
+        """Remove the API key (in any form it travels in) from text leaving the server.
+
+        Defense in depth: a server or proxy that echoes the Authorization header back in an
+        error message must not hand the key to the assistant.
+        """
+        for secret in self._secrets:
+            text = text.replace(secret, REDACTED)
+        return text
 
     def _register(self, fn: ToolFn, annotations: ToolAnnotations) -> ToolFn:
         @functools.wraps(fn)
@@ -131,10 +143,16 @@ class Registry:
                 result = await fn(*args, **kwargs)
             except TestRailError as exc:
                 # Anticipated failure: give the model a clear message, no stack trace.
-                raise ToolError(str(exc)) from exc
+                raise ToolError(self.redact(str(exc))) from None
+            except Exception as exc:
+                # Unexpected: still never let a message carry the key (the SDK would show
+                # and log str(exc) as it is).
+                raise ToolError(self.redact(f"{type(exc).__name__}: {exc}")) from None
+            # Every tool's result stays within the output budget (see shaping.bound_output).
+            result = bound_output(result, self.config.max_output_chars)
             # A ready-made content block is passed through by the SDK unchanged. The SDK
             # would pretty-print (indent=2); we emit compact JSON, one list item per line.
-            return TextContent(type="text", text=to_json_text(result))
+            return TextContent(type="text", text=self.redact(to_json_text(result)))
 
         group = group_of(fn.__name__)
         if group is not None and group not in self.config.toolsets:

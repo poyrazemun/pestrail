@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -46,6 +47,14 @@ def validate_attachment_path(
     candidate = Path(str(raw_path).strip().strip('"')).expanduser()
     if not candidate.is_absolute():
         candidate = _resolve_relative(candidate, raw_path, roots)
+
+    # Text-only checks first: nothing outside the roots is ever touched on disk. On
+    # Windows, merely resolving \\host\share\file opens a network connection that can send
+    # the user's NTLM credentials to that host, and different errors for missing,
+    # protected or existing files would reveal what exists on the machine.
+    if not _inside_roots(candidate, roots):
+        raise _outside(raw_path, roots)
+
     try:
         resolved = candidate.resolve(strict=True)
     except FileNotFoundError as exc:
@@ -53,12 +62,9 @@ def validate_attachment_path(
     except (OSError, RuntimeError) as exc:
         raise AttachmentError(f"Cannot access file {raw_path}: {type(exc).__name__}") from exc
 
+    # Checked again after resolving: a symlink or junction inside a root may point outside.
     if roots and not any(_is_within(resolved, root) for root in roots):
-        allowed = ", ".join(str(r) for r in roots)
-        raise AttachmentError(
-            f"File {raw_path} is outside the allowed attachment directories "
-            f"(TESTRAIL_ATTACHMENT_ROOTS): {allowed}"
-        )
+        raise _outside(raw_path, roots)
 
     if not resolved.is_file():
         raise AttachmentError(f"Not a regular file: {raw_path}")
@@ -78,12 +84,66 @@ def _resolve_relative(candidate: Path, raw_path: str, roots: Sequence[Path]) -> 
             f"Relative path {raw_path!r} is not supported: use an absolute path "
             "(or set TESTRAIL_ATTACHMENT_ROOTS so relative paths are resolved against it)."
         )
-    for root in roots:
-        joined = root / candidate
+    # Only roots that contain the joined path are searched, so "..\\x" can't be used to
+    # probe for files outside them.
+    inside = [root / candidate for root in roots if _inside_roots(root / candidate, [root])]
+    if not inside:
+        raise _outside(raw_path, roots)
+    for joined in inside:
         if joined.exists():
             return joined
     searched = ", ".join(str(r) for r in roots)
     raise AttachmentError(f"File not found: {raw_path} (searched in: {searched})")
+
+
+def _outside(raw_path: str, roots: Sequence[Path]) -> AttachmentError:
+    """The one refusal for anything outside the roots (no hint whether it exists)."""
+    if not roots:
+        return AttachmentError(
+            f"File {raw_path} is on a network share; uploads from network paths need an "
+            "attachment root on that share (TESTRAIL_ATTACHMENT_ROOTS)."
+        )
+    allowed = ", ".join(str(r) for r in roots)
+    return AttachmentError(
+        f"File {raw_path} is outside the allowed attachment directories "
+        f"(TESTRAIL_ATTACHMENT_ROOTS): {allowed}"
+    )
+
+
+def _lexical(path: Path) -> Path:
+    """Absolute, normalized path computed from the text alone (no filesystem access)."""
+    return Path(os.path.abspath(path))
+
+
+def _is_network_path(path: Path) -> bool:
+    """UNC (\\\\host\\share), device (\\\\.\\) and \\\\?\\ paths on Windows: opening them may
+    reach another machine. POSIX has no such paths (a leading // is a local path)."""
+    return os.name == "nt" and str(path).startswith(("\\\\", "//"))
+
+
+def _inside_roots(path: Path, roots: Sequence[Path]) -> bool:
+    """Whether ``path`` lies inside one of ``roots``, decided without revealing anything
+    about files outside them. Without roots (explicit opt-in), only network paths fail.
+
+    * Network paths are compared as text only and must be inside a root on that share, so
+      no other host is ever contacted.
+    * Local paths are normalized by the local filesystem without requiring the file to
+      exist (resolve(strict=False): symlinks, junctions, 8.3 short names), so a missing,
+      protected or existing file outside the roots gets the same answer.
+    """
+    lexical = _lexical(path)
+    if _is_network_path(lexical):
+        return any(
+            _is_network_path(_lexical(root)) and lexical.is_relative_to(_lexical(root))
+            for root in roots
+        )
+    if not roots:
+        return True
+    try:
+        normalized = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        normalized = lexical
+    return any(_is_within(normalized, root) for root in roots)
 
 
 def _is_within(path: Path, root: Path) -> bool:

@@ -42,6 +42,10 @@ def roots(tmp_path: Path) -> Path:
 def posts(mock_api):
     """Catch-all for POSTs: a dry run must never reach it."""
     mock_api.get(API + "get_statuses").mock(return_value=httpx.Response(200, json=STATUSES))
+    # add_attachment_to_plan_entry checks the entry belongs to the plan (a GET).
+    mock_api.get(API + "get_plan/9").mock(
+        return_value=httpx.Response(200, json={"id": 9, "entries": [{"id": ENTRY}]})
+    )
     return mock_api.post(url__startswith=API).mock(return_value=httpx.Response(500))
 
 

@@ -85,8 +85,9 @@ claude mcp add testrail --scope user \
 
 (In PowerShell, end lines with a backtick `` ` `` instead of `\`.)
 
-**Enable writes:** remove `TESTRAIL_READ_ONLY` and set `TESTRAIL_ATTACHMENT_ROOTS` to the
-folders holding your test artifacts (`;`-separated on Windows, `:` on macOS/Linux). Write
+**Enable writes:** set `TESTRAIL_READ_ONLY` to `false` (pestrail is read-only unless you do)
+and set `TESTRAIL_ATTACHMENT_ROOTS` to the full paths of the folders holding your test
+artifacts (`;`-separated on Windows, `:` on macOS/Linux). Write
 mode won't start without it. Optionally limit writes with `TESTRAIL_ALLOWED_PROJECT_IDS` /
 `TESTRAIL_ALLOWED_RUN_IDS`.
 
@@ -95,7 +96,7 @@ mode won't start without it. Optionally limit writes with `TESTRAIL_ALLOWED_PROJ
 | Variable | Purpose |
 |---|---|
 | `TESTRAIL_URL`, `TESTRAIL_USERNAME`, `TESTRAIL_API_KEY` | Required. `https://` only. |
-| `TESTRAIL_READ_ONLY` | `true` registers only the read tools. |
+| `TESTRAIL_READ_ONLY` | Read-only unless set to `false` (which enables the write tools). |
 | `TESTRAIL_ATTACHMENT_ROOTS` | Folders attachments may be uploaded from. Required in write mode. |
 | `TESTRAIL_ALLOWED_PROJECT_IDS` / `TESTRAIL_ALLOWED_RUN_IDS` | Optional: confine writes to these projects/runs. |
 | `PESTRAIL_TOOLSETS` | Optional: offer only some tool groups, e.g. `core` or `attachments,history`. Fewer tools = cheaper conversations. |

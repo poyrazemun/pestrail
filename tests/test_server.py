@@ -498,6 +498,9 @@ def test_attachment_to_plan_entry_guid(mock_api, tmp_path):
     f = tmp_path / "r.html"
     f.write_text("<html/>", encoding="utf-8")
     guid = "3933d74b-4282-4c1f-be62-a641ab427063"
+    mock_api.get(API + "get_plan/9").mock(
+        return_value=httpx.Response(200, json={"id": 9, "entries": [{"id": guid.upper()}]})
+    )
     route = mock_api.post(API + f"add_attachment_to_plan_entry/9/{guid}").mock(
         return_value=httpx.Response(200, json={"attachment_id": 7})
     )

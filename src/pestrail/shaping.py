@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -271,6 +272,77 @@ def fit_object(obj: dict[str, Any], budget: int) -> tuple[dict[str, Any], bool]:
             high = cap - 1
     result = best if best is not None else _cap_strings(obj, MIN_FIELD_CHARS)
     return result, result != obj
+
+
+#: Characters kept free for the note bound_output adds.
+_BOUND_NOTE_RESERVE = 400
+
+
+def bound_output(result: Any, budget: int) -> Any:
+    """Last line of defense for the output budget, applied to every tool's result.
+
+    List tools page and single objects cut long texts before this, so normally nothing
+    happens here. If a result is still too large (e.g. an object with thousands of nested
+    entries), long texts are cut first (fit_object), then the largest lists are shortened
+    from the end, and a note says what was left out.
+    """
+    if len(to_json_text(result)) <= budget:
+        return result
+    # A deep copy: lists are shortened in place below, and a result may share data with
+    # the server's caches (e.g. the status list).
+    obj = copy.deepcopy(result) if isinstance(result, dict) else {"items": copy.deepcopy(result)}
+    target = budget - _BOUND_NOTE_RESERVE
+    obj, _ = fit_object(obj, target)
+    cuts: list[str] = []
+    while len(to_json_text(obj)) > target:
+        found = _largest_list(obj, "")
+        if found is None or not found[1]:
+            break
+        path, items = found
+        keep = _fitting_prefix(obj, items, target)
+        cuts.append(f"{path}: {keep} of {len(items)} items shown")
+        del items[keep:]  # always shrinks: keep < len(items)
+    if len(to_json_text(obj)) > target:  # structure alone too large: keep scalars only
+        obj = {k: v for k, v in obj.items() if not isinstance(v, (dict, list))}
+        obj, _ = fit_object(obj, target)
+        cuts.append("nested data left out")
+    obj["note"] = (
+        f"Output cut to stay within the output size budget ({budget} characters): "
+        + "; ".join(cuts or ["long texts shortened"])
+        + ". Use filters or a more specific tool to see the rest."
+    )
+    return obj
+
+
+def _largest_list(value: Any, path: str) -> tuple[str, list[Any]] | None:
+    """The list (anywhere inside ``value``) whose serialized size is largest."""
+    best: tuple[int, str, list[Any]] | None = None
+    children = value.items() if isinstance(value, dict) else enumerate(value)
+    if isinstance(value, list):
+        best = (len(to_json_text(value)), path or "items", value)
+    for key, child in children:
+        if isinstance(child, (dict, list)):
+            sub = _largest_list(child, f"{path}.{key}" if path else str(key))
+            if sub is not None:
+                size = len(to_json_text(sub[1]))
+                if best is None or size > best[0]:
+                    best = (size, sub[0], sub[1])
+    return None if best is None else (best[1], best[2])
+
+
+def _fitting_prefix(obj: dict[str, Any], items: list[Any], budget: int) -> int:
+    """Largest n such that keeping items[:n] brings ``obj`` within ``budget`` (binary search)."""
+    original = list(items)
+    low, high = 0, len(original) - 1
+    while low < high:
+        mid = (low + high + 1) // 2
+        items[:] = original[:mid]
+        if len(to_json_text(obj)) <= budget:
+            low = mid
+        else:
+            high = mid - 1
+    items[:] = original
+    return low
 
 
 def shape_comment(

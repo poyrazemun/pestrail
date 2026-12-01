@@ -97,9 +97,50 @@ def test_write_mode_without_folders_is_explained_in_form_terms(read_only, roots,
         assert "TESTRAIL_" not in message  # no environment-variable jargon
 
 
-def test_any_path_escape_hatch_is_respected():
+def test_settings_the_form_does_not_offer_are_ignored():
+    # Set globally for another pestrail setup: must not weaken the extension's promises.
+    env = {
+        "TESTRAIL_READ_ONLY": "false",
+        "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH": "true",
+        "TESTRAIL_ALLOW_HTTP": "true",
+        "TESTRAIL_ATTACHMENT_ROOTS": "/home/me",
+        "PESTRAIL_SOMETHING_NEW": "x",
+        "TESTRAIL_TIMEOUT": "60",  # harmless: kept
+        "TESTRAIL_CA_BUNDLE": "/etc/company-ca.pem",  # harmless: kept
+        "HTTPS_PROXY": "http://proxy.invalid:3128",  # not ours: left alone
+    }
+    assert launcher.prepare_environment(["--attachment-roots", "/logs"], env) is None
+    assert env == {
+        "TESTRAIL_READ_ONLY": "false",
+        "TESTRAIL_TIMEOUT": "60",
+        "TESTRAIL_CA_BUNDLE": "/etc/company-ca.pem",
+        "HTTPS_PROXY": "http://proxy.invalid:3128",
+        "TESTRAIL_ATTACHMENT_ROOTS": "/logs",  # only the folder chosen in the form
+    }
+
+
+def test_any_path_escape_hatch_cannot_replace_the_folders():
     env = {"TESTRAIL_READ_ONLY": "false", "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH": "true"}
-    assert launcher.setup_problem(env) is None
+    assert launcher.prepare_environment(["--attachment-roots"], env) is None
+    assert launcher.setup_problem(env) == launcher.NO_FOLDERS_MESSAGE
+
+
+def test_form_variables_match_the_manifest():
+    assert set(MANIFEST["server"]["mcp_config"]["env"]) == launcher.FORM_VARIABLES
+    risky = {
+        "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH",
+        "TESTRAIL_ALLOW_HTTP",
+        "TESTRAIL_ATTACHMENT_ROOTS",
+    }
+    assert not risky & (launcher.FORM_VARIABLES | launcher.OPERATIONAL_VARIABLES)
+
+
+def test_folder_name_with_the_path_separator_is_refused():
+    env: dict[str, str] = {"TESTRAIL_READ_ONLY": "false"}
+    bad = f"/data/a{os.pathsep}b"
+    message = launcher.prepare_environment(["--attachment-roots", "/logs", bad], env)
+    assert message is not None and "Attachment folder" in message and "TESTRAIL_" not in message
+    assert "TESTRAIL_ATTACHMENT_ROOTS" not in env  # nothing half-applied
 
 
 @pytest.mark.parametrize(
@@ -212,6 +253,38 @@ def test_manifest_has_only_known_top_level_fields():
 
 
 # ----------------------------------------------------------------- build
+
+
+def test_release_bundle_freezes_dependencies_at_release_time(tmp_path):
+    stamp = "2026-12-01T10:00:00Z"
+    bundle = build_mcpb.build(tmp_path, exclude_newer=stamp)
+    with zipfile.ZipFile(bundle) as archive:
+        pyproject = archive.read("pyproject.toml").decode("utf-8")
+    assert f'[tool.uv]\nexclude-newer = "{stamp}"\n' in pyproject
+    original = (BUNDLE / "pyproject.toml").read_text("utf-8").replace("\r\n", "\n")
+    assert pyproject.startswith(original.rstrip("\n"))  # the repo file, plus the addition
+    # Same commit + same stamp = same bytes.
+    assert (
+        build_mcpb.build(tmp_path / "again", exclude_newer=stamp).read_bytes()
+        == bundle.read_bytes()
+    )
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-01", "now", "2026-12-01T10:00:00+02:00", '"; x="1'])
+def test_exclude_newer_must_be_a_utc_timestamp(tmp_path, stamp):
+    with pytest.raises(ValueError, match="exclude-newer"):
+        build_mcpb.build(tmp_path, exclude_newer=stamp)
+
+
+def test_release_workflow_freezes_the_extension_dependencies():
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
+    assert '--exclude-newer "$(date -u +%Y-%m-%dT%H:%M:%SZ)"' in workflow
+
+
+def test_bundle_has_lf_line_endings_on_every_os(tmp_path):
+    with zipfile.ZipFile(build_mcpb.build(tmp_path)) as archive:
+        for name in archive.namelist():
+            assert b"\r\n" not in archive.read(name), name
 
 
 def test_bundle_contents_and_reproducibility(tmp_path):

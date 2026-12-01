@@ -28,7 +28,9 @@ Releases after 0.2.0 are built, tested and uploaded to PyPI by the
 [release workflow](.github/workflows/release.yml) on GitHub Actions, from the tagged commit
 on `main`. It uses PyPI Trusted Publishing, so no PyPI API token exists, and each file
 comes with a signed attestation: its PyPI page shows the repository and workflow that
-built it.
+built it. The files are built in a separate job that runs no tests and installs no
+development tools, with the build backend pinned by hash. The Claude Desktop extension
+installs the dependency versions that existed when its release was published.
 
 From 1.2.0 the same workflow lists each release in the official
 [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.poyrazemun/pestrail`.
