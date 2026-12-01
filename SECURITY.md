@@ -29,3 +29,8 @@ Releases after 0.2.0 are built, tested and uploaded to PyPI by the
 on `main`. It uses PyPI Trusted Publishing, so no PyPI API token exists, and each file
 comes with a signed attestation: its PyPI page shows the repository and workflow that
 built it.
+
+From 1.2.0 the same workflow lists each release in the official
+[MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.poyrazemun/pestrail`.
+It also uses a short-lived GitHub token instead of a stored secret. The registry entry
+([server.json](server.json)) only describes the PyPI package; it contains no code.

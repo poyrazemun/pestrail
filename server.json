@@ -1,0 +1,82 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.poyrazemun/pestrail",
+  "title": "pestrail (TestRail)",
+  "description": "Safety-first TestRail access: read runs, cases and results, add results. Never deletes anything.",
+  "websiteUrl": "https://github.com/poyrazemun/pestrail",
+  "repository": {
+    "url": "https://github.com/poyrazemun/pestrail",
+    "source": "github"
+  },
+  "version": "1.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "pestrail",
+      "version": "1.1.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "TESTRAIL_URL",
+          "description": "Your TestRail address, https only, e.g. https://your-company.testrail.io",
+          "isRequired": true,
+          "format": "string",
+          "placeholder": "https://your-company.testrail.io"
+        },
+        {
+          "name": "TESTRAIL_USERNAME",
+          "description": "The email address you log in to TestRail with",
+          "isRequired": true,
+          "format": "string"
+        },
+        {
+          "name": "TESTRAIL_API_KEY",
+          "description": "TestRail API key (My Settings > API Keys). Never logged or returned",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "TESTRAIL_READ_ONLY",
+          "description": "true: only read tools. false: also add results and attachments (then set TESTRAIL_ATTACHMENT_ROOTS)",
+          "isRequired": false,
+          "format": "boolean",
+          "default": "true",
+          "choices": ["true", "false"]
+        },
+        {
+          "name": "TESTRAIL_ATTACHMENT_ROOTS",
+          "description": "Required when read-only is off: folders uploads may come from (';' between folders on Windows, ':' elsewhere)",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "TESTRAIL_ALLOWED_PROJECT_IDS",
+          "description": "Optional: writes only in these projects, comma-separated, e.g. 3,P7",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "TESTRAIL_ALLOWED_RUN_IDS",
+          "description": "Optional: writes only in these runs, comma-separated, e.g. R56,78",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "PESTRAIL_TOOLSETS",
+          "description": "Optional: tool groups to offer besides the core tools: attachments, history, fields, milestones, users (core = none). Default: all",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "PESTRAIL_ENV_FILE",
+          "description": "Only this configuration counts: no personal .env file is read",
+          "value": "none"
+        }
+      ]
+    }
+  ]
+}
