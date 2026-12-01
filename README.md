@@ -1,5 +1,7 @@
 # pestrail
 
+<!-- mcp-name: io.github.poyrazemun/pestrail -->
+
 **A safety-first [MCP](https://modelcontextprotocol.io) server for TestRail.** Let Claude
 Desktop, Claude Code or any MCP client do everyday QA work in TestRail: browse projects,
 cases, runs and plans, read tests and results, **add results** and **attach files** (logs,

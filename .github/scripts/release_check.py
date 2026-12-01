@@ -4,9 +4,9 @@
     python .github/scripts/release_check.py notes 0.3.0    -> prints the release notes
 
 check: the tag must be vX.Y.Z, equal to __version__ in src/pestrail/__init__.py, CHANGELOG.md
-must have a "## X.Y.Z (YYYY-MM-DD)" section, and the Claude Desktop extension (mcpb/) must
-have the same version and pin pestrail==X.Y.Z, so nothing is published with a wrong version
-or without notes.
+must have a "## X.Y.Z (YYYY-MM-DD)" section, the Claude Desktop extension (mcpb/) must
+have the same version and pin pestrail==X.Y.Z, and server.json (MCP Registry) must have the
+same version, so nothing is published with a wrong version or without notes.
 """
 
 from __future__ import annotations
@@ -69,6 +69,32 @@ def check_bundle(version: str, root: Path | None = None) -> None:
         raise ReleaseError(f"Extension bundle does not match {version}: " + "; ".join(problems))
 
 
+#: The MCP Registry name; the README must carry it as an "mcp-name:" line, which PyPI shows
+#: as the package description and the registry uses to verify that we own the package.
+REGISTRY_NAME = "io.github.poyrazemun/pestrail"
+
+
+def check_registry(version: str, root: Path | None = None) -> None:
+    """server.json (MCP Registry) must describe this release, and the README must prove it."""
+    root = root or ROOT
+    server = json.loads((root / "server.json").read_text("utf-8"))
+    packages = server.get("packages") or [{}]
+    problems = []
+    if server.get("name") != REGISTRY_NAME:
+        problems.append(f"name is {server.get('name')!r}")
+    if server.get("version") != version:
+        problems.append(f"version is {server.get('version')!r}")
+    if len(packages) != 1 or packages[0].get("identifier") != "pestrail":
+        problems.append("it must list exactly the pestrail package")
+    elif packages[0].get("version") != version:
+        problems.append(f"package version is {packages[0].get('version')!r}")
+    if problems:
+        raise ReleaseError(f"server.json does not match {version}: " + "; ".join(problems))
+    readme = (root / "README.md").read_text("utf-8")
+    if not re.search(rf"^<!-- mcp-name: {re.escape(REGISTRY_NAME)} -->$", readme, re.MULTILINE):
+        raise ReleaseError(f"README.md has no '<!-- mcp-name: {REGISTRY_NAME} -->' line")
+
+
 def check(tag: str, root: Path | None = None) -> str:
     match = TAG_RE.fullmatch(tag)
     if not match:
@@ -79,6 +105,7 @@ def check(tag: str, root: Path | None = None) -> str:
         raise ReleaseError(f"Tag {tag} does not match __version__ = {actual!r}")
     changelog_section(version, root)
     check_bundle(version, root)
+    check_registry(version, root)
     return version
 
 
