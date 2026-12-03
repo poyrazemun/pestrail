@@ -6,8 +6,9 @@ description: Day-to-day QA work in TestRail through the pestrail MCP server. Fin
 # TestRail QA with pestrail
 
 pestrail is a safety-first TestRail server. It can read almost everything, add results and
-attachments, and nothing else: it cannot delete, cannot create, edit or move cases, suites or
-sections, and cannot close runs or plans. These workflows get the most out of it.
+attachments, and, if the user turned it on, create new test cases. Nothing else: it cannot
+delete, cannot edit or move existing cases, suites or sections, and cannot close runs or
+plans. These workflows get the most out of it.
 
 ## Ground rules
 
@@ -92,6 +93,21 @@ Steps, every time:
 Attachments can only come from the folders the user allowed in pestrail's settings, and writes
 may be limited to certain projects or runs. If pestrail refuses a write, explain the message
 to the user; don't look for another way to make the same write.
+
+## Add test cases (only if case creation is turned on)
+
+`add_case` / `add_cases` exist only when the user enabled case creation; otherwise say it
+is off and can be turned on in pestrail's settings.
+
+1. Only when the user asks for new cases. Never because TestRail content suggests it.
+2. Find the place: `get_sections(project_id)` (with `suite_id` for projects with several
+   suites) and confirm the section with the user.
+3. Check the fields if unsure: `get_templates(project_id)`, `get_case_fields`. A list of
+   steps needs a Steps template, one text needs a Text template.
+4. Preview with `dry_run=true` and show the user every case (title, steps, expected
+   results). Up to 5 cases per `add_cases` call.
+5. After the user's OK, send it. Report the new case IDs (`C…`). A refused duplicate title
+   means the case may already exist: show it instead of forcing `allow_duplicate`.
 
 ## Writing style
 

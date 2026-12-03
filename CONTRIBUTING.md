@@ -30,6 +30,8 @@ To try your checkout:
 pestrail's value is its safety model ([docs/safety.md](docs/safety.md)), so:
 
 - PRs that add delete, close, or case/suite/section editing capabilities won't be accepted.
+  Creating new test cases (`add_case`) is the one creation allowed, and only behind its
+  opt-in (`TESTRAIL_ALLOW_CASE_CREATION`, `OPT_IN_WRITE_METHODS`).
 - New write tools must only *add* data. They must be listed in `WRITE_METHODS`, go through
   the write-scope check (`scope.py`), and stay hidden in read-only mode.
 - New API methods must exist in the real TestRail API. Test fixtures should mirror real

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import logging
 import re
 from pathlib import Path
@@ -12,6 +13,7 @@ from pestrail import client as client_module
 from pestrail.client import (
     ALLOWED_METHODS,
     FORBIDDEN_PREFIXES,
+    OPT_IN_WRITE_METHODS,
     READ_METHODS,
     WRITE_METHODS,
     MethodNotAllowedError,
@@ -32,8 +34,12 @@ def test_no_allowlisted_method_is_destructive():
 
 
 def test_no_case_suite_section_or_run_mutation_in_allowlist():
+    # add_case (creating a NEW case) is the only creation allowed, and only behind an
+    # explicit opt-in (see test_add_case_needs_the_opt_in). Nothing else may be created,
+    # and nothing existing may be changed.
+    assert {"add_case"} == OPT_IN_WRITE_METHODS
+    assert OPT_IN_WRITE_METHODS <= WRITE_METHODS
     forbidden = {
-        "add_case",
         "update_case",
         "update_cases",
         "move_cases_to_section",
@@ -58,8 +64,22 @@ def test_no_case_suite_section_or_run_mutation_in_allowlist():
 
 
 def test_write_methods_only_add_results_or_attachments():
-    for method in WRITE_METHODS:
+    for method in WRITE_METHODS - OPT_IN_WRITE_METHODS:
         assert method.startswith(("add_result", "add_attachment_to_")), method
+
+
+def test_add_case_needs_the_opt_in(mock_api):
+    """The client refuses add_case unless case creation is on, even in write mode."""
+    route = mock_api.post(API + "add_case/5").mock(return_value=httpx.Response(200, json={}))
+    off = TestRailClient(make_config(), sleep=_no_sleep)
+    with pytest.raises(MethodNotAllowedError, match="TESTRAIL_ALLOW_CASE_CREATION"):
+        run(off.post("add_case", 5, body={"title": "x"}))
+    assert route.call_count == 0
+    on = TestRailClient(
+        dataclasses.replace(make_config(), allow_case_creation=True), sleep=_no_sleep
+    )
+    run(on.post("add_case", 5, body={"title": "x"}))
+    assert route.call_count == 1
 
 
 def test_read_methods_are_all_get():

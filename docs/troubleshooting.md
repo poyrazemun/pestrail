@@ -4,6 +4,8 @@
 |---|---|
 | Won't start: `TESTRAIL_ATTACHMENT_ROOTS is required...` | Write mode needs attachment roots. Set them, or use `TESTRAIL_READ_ONLY=true`. |
 | Won't start: `Missing required environment variable(s)` | A value is missing from the `env` block. A `.env` in the working directory is never loaded (see [configuration](configuration.md#env-files)). |
+| Won't start: `TESTRAIL_ALLOW_CASE_CREATION=true needs TESTRAIL_ALLOWED_PROJECT_IDS` | Name the projects where cases may be created, or turn case creation off. |
+| Won't start: `... can't be combined with TESTRAIL_ALLOWED_RUN_IDS` | Cases don't belong to runs. Use only `TESTRAIL_ALLOWED_PROJECT_IDS`, or turn case creation off. |
 | No write tools (e.g. after updating to 1.2.0) | pestrail is read-only unless `TESTRAIL_READ_ONLY=false` is set. Before 1.2.0, leaving it unset meant write mode. |
 | Won't start: `... must be a full (absolute) path` | Write each `TESTRAIL_ATTACHMENT_ROOTS` folder as a full path, e.g. `C:\Users\you\test-artifacts`. |
 | `File ... is outside the allowed attachment directories` | The file isn't inside a `TESTRAIL_ATTACHMENT_ROOTS` folder. Network paths (`\\server\share`) need a root on that same share. |

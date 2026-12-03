@@ -72,6 +72,14 @@
           "format": "string"
         },
         {
+          "name": "TESTRAIL_ALLOW_CASE_CREATION",
+          "description": "true: in write mode, also create new test cases (max 5 per call) in TESTRAIL_ALLOWED_PROJECT_IDS (required). Existing cases are never changed",
+          "isRequired": false,
+          "format": "boolean",
+          "default": "false",
+          "choices": ["true", "false"]
+        },
+        {
           "name": "PESTRAIL_ENV_FILE",
           "description": "Only this configuration counts: no personal .env file is read",
           "value": "none"

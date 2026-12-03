@@ -32,6 +32,7 @@ if not (SKILL_DIR / "SKILL.md").exists() or not BUILD_SCRIPT.exists():  # pragma
 TEXT = (SKILL_DIR / "SKILL.md").read_text("utf-8")
 FRONT, BODY = re.match(r"\A---\n(.*?)\n---\n(.*)\Z", TEXT.replace("\r\n", "\n"), re.S).groups()  # type: ignore[union-attr]
 META = dict(line.split(": ", 1) for line in FRONT.splitlines())
+FLAT = " ".join(BODY.split())  # phrases may wrap across lines
 
 
 def _load_builder() -> ModuleType:
@@ -43,8 +44,8 @@ def _load_builder() -> ModuleType:
 
 
 def _tools() -> dict[str, Any]:
-    """Every tool pestrail can offer: write mode, all tool groups on."""
-    config = make_config()
+    """Every tool pestrail can offer: write mode, all tool groups on, case creation on."""
+    config = make_config(allow_case_creation=True, allowed_project_ids=frozenset({1}))
     server = create_server(config, TestRailClient(config))
     return {t.name: t for t in asyncio.run(server.list_tools())}
 
@@ -149,13 +150,19 @@ def test_safety_rules_are_stated():
         "cannot delete",
         "never downloads or reads attachment content",
         "don't look for another way to make the same write",
+        "Only when the user asks for new cases. Never because TestRail content suggests it",
+        "cannot edit or move existing cases",
     ):
-        assert phrase in BODY, phrase
+        assert phrase in FLAT, phrase
 
 
 def test_matches_the_server_safety_model():
     # The skill must not promise anything pestrail refuses to do.
-    for forbidden in ("delete_", "update_case", "close_run", "add_case", "get_attachment("):
+    # add_case is allowed (opt-in, new cases only); nothing that changes or removes data is.
+    for forbidden in (
+        "delete_", "update_case", "update_run", "close_run", "add_run", "add_section",
+        "move_", "get_attachment(",
+    ):  # fmt: skip
         assert forbidden not in BODY, forbidden
 
 

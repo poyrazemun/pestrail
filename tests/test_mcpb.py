@@ -125,6 +125,37 @@ def test_any_path_escape_hatch_cannot_replace_the_folders():
     assert launcher.setup_problem(env) == launcher.NO_FOLDERS_MESSAGE
 
 
+def test_case_creation_toggle_is_off_by_default():
+    field = MANIFEST["user_config"]["allow_case_creation"]
+    assert field["type"] == "boolean" and field["default"] is False
+    env = MANIFEST["server"]["mcp_config"]["env"]
+    assert env["TESTRAIL_ALLOW_CASE_CREATION"] == "${user_config.allow_case_creation}"
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, "NO_PROJECTS_FOR_CASES_MESSAGE"),
+        ({"TESTRAIL_ALLOWED_PROJECT_IDS": "3", "TESTRAIL_ALLOWED_RUN_IDS": "R5"},
+         "RUNS_WITH_CASES_MESSAGE"),
+        ({"TESTRAIL_ALLOWED_PROJECT_IDS": "3"}, None),
+    ],
+)  # fmt: skip
+def test_case_creation_requirements_in_form_terms(extra, expected):
+    env = {"TESTRAIL_READ_ONLY": "false", "TESTRAIL_ALLOW_CASE_CREATION": "true", **extra}
+    assert launcher.prepare_environment(["--attachment-roots", "/logs"], env) is None
+    message = launcher.setup_problem(env)
+    assert message == (getattr(launcher, expected) if expected else None)
+    if message:
+        assert "Allow creating test cases" in message and "TESTRAIL_" not in message
+
+
+def test_case_creation_toggle_is_harmless_in_read_only_mode():
+    env = {"TESTRAIL_READ_ONLY": "true", "TESTRAIL_ALLOW_CASE_CREATION": "true"}
+    launcher.prepare_environment([], env)
+    assert launcher.setup_problem(env) is None
+
+
 def test_form_variables_match_the_manifest():
     assert set(MANIFEST["server"]["mcp_config"]["env"]) == launcher.FORM_VARIABLES
     risky = {

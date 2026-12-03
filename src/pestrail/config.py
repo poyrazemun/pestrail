@@ -86,6 +86,9 @@ class Config:
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS
     #: Optional tool groups to register (see toolsets.py); core tools are always registered.
     toolsets: frozenset[str] = frozenset(TOOLSETS)
+    #: Creating NEW test cases (add_case). Off unless explicitly enabled, and only in write
+    #: mode with a project allowlist; existing cases are never changed either way.
+    allow_case_creation: bool = False
 
 
 #: What replaces the API key wherever it would otherwise leave the server.
@@ -367,6 +370,29 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             "Set it to your test-artifact directories, use TESTRAIL_READ_ONLY=true, or set "
             "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH=true if you accept the risk."
         )
+    allowed_project_ids = parse_allowed_ids(
+        env.get("TESTRAIL_ALLOWED_PROJECT_IDS"), "project", "TESTRAIL_ALLOWED_PROJECT_IDS"
+    )
+    allowed_run_ids = parse_allowed_ids(
+        env.get("TESTRAIL_ALLOWED_RUN_IDS"), "run", "TESTRAIL_ALLOWED_RUN_IDS"
+    )
+    allow_case_creation = parse_bool(
+        "TESTRAIL_ALLOW_CASE_CREATION", env.get("TESTRAIL_ALLOW_CASE_CREATION")
+    )
+    if allow_case_creation and not read_only:
+        # Fail closed: new cases only in projects the user named, and never with a run
+        # allowlist (a case belongs to no run, so it could never satisfy it).
+        if not allowed_project_ids:
+            raise ConfigError(
+                "TESTRAIL_ALLOW_CASE_CREATION=true needs TESTRAIL_ALLOWED_PROJECT_IDS: name the "
+                "projects where test cases may be created."
+            )
+        if allowed_run_ids:
+            raise ConfigError(
+                "TESTRAIL_ALLOW_CASE_CREATION=true can't be combined with "
+                "TESTRAIL_ALLOWED_RUN_IDS: test cases don't belong to a run. Limit writes with "
+                "TESTRAIL_ALLOWED_PROJECT_IDS only, or turn case creation off."
+            )
     return Config(
         url=normalize_url(env["TESTRAIL_URL"], allow_http=allow_http),
         username=env["TESTRAIL_USERNAME"].strip(),
@@ -374,12 +400,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         read_only=read_only,
         attachment_roots=attachment_roots,
         allow_any_attachment_path=allow_any_attachment_path,
-        allowed_project_ids=parse_allowed_ids(
-            env.get("TESTRAIL_ALLOWED_PROJECT_IDS"), "project", "TESTRAIL_ALLOWED_PROJECT_IDS"
-        ),
-        allowed_run_ids=parse_allowed_ids(
-            env.get("TESTRAIL_ALLOWED_RUN_IDS"), "run", "TESTRAIL_ALLOWED_RUN_IDS"
-        ),
+        allowed_project_ids=allowed_project_ids,
+        allowed_run_ids=allowed_run_ids,
+        allow_case_creation=allow_case_creation and not read_only,
         timeout=parse_timeout(env.get("TESTRAIL_TIMEOUT"), max_value=MAX_TIMEOUT),
         ca_bundle=parse_ca_bundle(env.get("TESTRAIL_CA_BUNDLE")),
         max_output_chars=parse_max_output_chars(env.get("PESTRAIL_MAX_OUTPUT_CHARS")),
