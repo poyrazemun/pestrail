@@ -125,14 +125,17 @@ def test_result_with_attachments_dry_run(mock_api, posts, roots):
 
 
 def test_every_write_tool_has_dry_run_and_no_read_tool_does(roots):
-    tools = asyncio.run(build(roots).list_tools())
+    # With case creation on, so add_case / add_cases are checked too.
+    server = build(roots, allow_case_creation=True, allowed_project_ids=frozenset({1}))
+    tools = asyncio.run(server.list_tools())
     write_tools = [t for t in tools if not (t.annotations and t.annotations.read_only_hint)]
-    assert len(write_tools) == 9
+    assert len(write_tools) == 11
     for tool in tools:
         has = "dry_run" in tool.input_schema.get("properties", {})
         assert has == (tool in write_tools), tool.name
-    # Each write method the client allows is reachable from some write tool's preview.
-    endpoints = {c[2].split("/")[0] for c in CASES}
+    # Each write method the client allows is reachable from some write tool's preview
+    # (add_case previews are tested in test_case_tools.py).
+    endpoints = {c[2].split("/")[0] for c in CASES} | {"add_case"}
     assert endpoints == WRITE_METHODS
 
 

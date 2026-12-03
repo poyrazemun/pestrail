@@ -17,6 +17,8 @@ response:
 - call TestRail API methods outside the allowlist, or delete, edit or close data;
 - upload local files from outside `TESTRAIL_ATTACHMENT_ROOTS`;
 - bypass `TESTRAIL_READ_ONLY` or the project/run write allowlists;
+- create test cases without `TESTRAIL_ALLOW_CASE_CREATION`, outside the allowed projects,
+  or change an existing case;
 - leak the API key (logs, error messages, URLs, tool output);
 - make pestrail send credentials to an unintended host.
 

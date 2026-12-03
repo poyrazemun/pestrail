@@ -7,7 +7,8 @@ misconfiguration doesn't cause damage.
 | Layer | What it does |
 |---|---|
 | **API method allowlist** | The HTTP client only calls TestRail methods listed in `READ_METHODS` / `WRITE_METHODS` ([client.py](../src/pestrail/client.py)). Any other method raises before a request is built. Tests fail if a `delete_*`, `close_*`, `update_*`, `move_*` or `copy_*` method is ever added. |
-| **Additive writes only** | The only writes are new results and new attachments. Nothing is deleted, edited or closed. |
+| **Additive writes only** | The only writes are new results, new attachments and (opt-in) new test cases. Nothing is deleted, edited or closed. |
+| **Case creation (opt-in)** | `add_case` / `add_cases` exist only with `TESTRAIL_ALLOW_CASE_CREATION=true` in write mode, which also requires `TESTRAIL_ALLOWED_PROJECT_IDS`. The HTTP client refuses `add_case` without the opt-in, as a second gate. See [Creating test cases](#creating-test-cases). |
 | **Read-only mode** | The default: write tools are registered only with `TESTRAIL_READ_ONLY=false`. In read-only mode they don't exist at all, and the client also refuses write methods. |
 | **Attachment roots** | Write mode refuses to start without `TESTRAIL_ATTACHMENT_ROOTS`, so files can only come from folders you chose. |
 | **Write allowlists** | Optional `TESTRAIL_ALLOWED_PROJECT_IDS` / `TESTRAIL_ALLOWED_RUN_IDS` confine writes. |
@@ -28,6 +29,22 @@ set, a write must satisfy both.
   - Results created by pestrail in the current session are known automatically.
   - For any other result, pass its `test_id`. pestrail checks the result belongs to that
     test before checking the run.
+
+## Creating test cases
+
+Off by default. With `TESTRAIL_ALLOW_CASE_CREATION=true` (write mode), pestrail:
+
+- creates cases only in `TESTRAIL_ALLOWED_PROJECT_IDS` (required; it won't start without it)
+  and only in a section that belongs to that project. It can't be combined with
+  `TESTRAIL_ALLOWED_RUN_IDS`, because a case belongs to no run;
+- checks every field against your TestRail: it must exist, be active and apply to that
+  project and template, and required fields must be given;
+- refuses a title that already exists in the section (or twice in one call) unless
+  `allow_duplicate=true`;
+- creates at most 5 cases per call, checks all of them before sending the first, and
+  stops at the first refusal, reporting exactly what was created;
+- only ever calls `add_case`: existing cases are never edited, moved or deleted, and runs
+  are not touched. A case created by mistake has to be removed in TestRail itself.
 
 ## Attachment uploads
 

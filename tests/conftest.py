@@ -35,6 +35,7 @@ def make_config(
     allowed_project_ids: frozenset[int] = frozenset(),
     allowed_run_ids: frozenset[int] = frozenset(),
     timeout: float = 5.0,
+    allow_case_creation: bool = False,
 ) -> Config:
     # Tests that exercise uploads without roots opt into the explicit escape hatch,
     # matching production's fail-closed default unless roots are provided.
@@ -50,6 +51,7 @@ def make_config(
         allowed_project_ids=allowed_project_ids,
         allowed_run_ids=allowed_run_ids,
         timeout=timeout,
+        allow_case_creation=allow_case_creation,
     )
 
 

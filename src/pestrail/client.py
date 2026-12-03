@@ -80,8 +80,12 @@ WRITE_METHODS: frozenset[str] = frozenset(
         "add_attachment_to_case",
         "add_attachment_to_plan",
         "add_attachment_to_plan_entry",
+        # Creates a NEW case only (no update_case: existing cases are never changed).
+        "add_case",
     }
 )
+#: Write methods that additionally need an explicit opt-in (TESTRAIL_ALLOW_CASE_CREATION).
+OPT_IN_WRITE_METHODS: frozenset[str] = frozenset({"add_case"})
 
 ALLOWED_METHODS: frozenset[str] = READ_METHODS | WRITE_METHODS
 
@@ -330,6 +334,12 @@ class TestRailClient:
             raise MethodNotAllowedError(
                 f"TestRail API method {method!r} is not allowed by pestrail. "
                 "This server never deletes, closes or edits cases/suites/sections."
+            )
+        if method in OPT_IN_WRITE_METHODS and not self._config.allow_case_creation:
+            # A second, independent gate: even a wrongly registered tool can't create cases.
+            raise MethodNotAllowedError(
+                f"{method!r} needs TESTRAIL_ALLOW_CASE_CREATION=true (creating test cases is "
+                "off by default)."
             )
         if self._config.read_only and method in WRITE_METHODS:
             raise MethodNotAllowedError(

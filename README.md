@@ -7,10 +7,10 @@ Desktop, Claude Code or any MCP client do everyday QA work in TestRail: browse p
 cases, runs and plans, read tests and results, **add results** and **attach files** (logs,
 screenshots, reports).
 
-**pestrail cannot delete anything**, cannot create, edit or move test cases, suites or
+**pestrail cannot delete anything**, cannot edit or move existing test cases, suites or
 sections, and cannot close runs or plans. These operations are missing by design and
-blocked in code, not just in prompts. Everything it writes is additive: new results and new
-attachments. See [docs/safety.md](https://github.com/poyrazemun/pestrail/blob/main/docs/safety.md).
+blocked in code, not just in prompts. Everything it writes is additive: new results, new
+attachments and, only if you turn it on, new test cases. See [docs/safety.md](https://github.com/poyrazemun/pestrail/blob/main/docs/safety.md).
 
 > Community project, **not affiliated with or endorsed by TestRail, Gurock Software or
 > Idera, Inc.** "TestRail" is a trademark of its respective owner.
@@ -27,6 +27,10 @@ attachments. See [docs/safety.md](https://github.com/poyrazemun/pestrail/blob/ma
   `add_result_with_attachments`, and `add_attachment_to_result` / `_run` / `_case` /
   `_plan` / `_plan_entry`. Each takes `dry_run=true` to preview the exact request without
   sending it.
+- **Create test cases (2, off by default):** `add_case` and `add_cases` (up to 5 at a
+  time) create **new** cases in a section, only with `TESTRAIL_ALLOW_CASE_CREATION=true`
+  and only in `TESTRAIL_ALLOWED_PROJECT_IDS`. Fields are checked against your TestRail,
+  and a title already in the section is refused. Existing cases are never changed.
 
 IDs can be plain numbers or TestRail-style (`C1234`, `R56`, `T678`), and statuses can be
 given by name (`"Failed"`, custom statuses too). Result comments written in the rich-text

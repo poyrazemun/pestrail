@@ -4,7 +4,7 @@
   "display_name": "pestrail (TestRail)",
   "version": "1.2.0",
   "description": "Safety-first TestRail access: browse projects, cases, runs and plans, add results and attachments. It cannot delete anything.",
-  "long_description": "pestrail lets Claude do day-to-day QA work in TestRail: find runs and tests (including the ones assigned to you), read cases and results as readable text, and add results with attachments. It cannot delete anything, cannot create, edit or move cases, suites or sections, and cannot close runs or plans. Read-only mode (on by default) hides every write tool. Uploads are limited to the attachment folders you choose, and writes can be limited to chosen projects or runs. Installs the matching pestrail release from PyPI. Community project, not affiliated with or endorsed by TestRail, Gurock Software or Idera, Inc.",
+  "long_description": "pestrail lets Claude do day-to-day QA work in TestRail: find runs and tests (including the ones assigned to you), read cases and results as readable text, and add results with attachments. If you allow it, it can also create new test cases. It cannot delete anything, cannot edit or move existing cases, suites or sections, and cannot close runs or plans. Read-only mode (on by default) hides every write tool. Uploads are limited to the attachment folders you choose, and writes can be limited to chosen projects or runs. Installs the matching pestrail release from PyPI. Community project, not affiliated with or endorsed by TestRail, Gurock Software or Idera, Inc.",
   "author": {
     "name": "pestrail contributors",
     "url": "https://github.com/poyrazemun/pestrail"
@@ -39,6 +39,7 @@
         "TESTRAIL_ALLOWED_PROJECT_IDS": "${user_config.allowed_project_ids}",
         "TESTRAIL_ALLOWED_RUN_IDS": "${user_config.allowed_run_ids}",
         "PESTRAIL_TOOLSETS": "${user_config.toolsets}",
+        "TESTRAIL_ALLOW_CASE_CREATION": "${user_config.allow_case_creation}",
         "PESTRAIL_ENV_FILE": "none"
       }
     }
@@ -94,6 +95,12 @@
       "title": "Allowed runs",
       "description": "Optional, when read-only is off: Claude may only add results and attachments in these runs, e.g. R56, 78. Attachments on cases and plans are then refused (they belong to no run). Empty: any run.",
       "required": false
+    },
+    "allow_case_creation": {
+      "type": "boolean",
+      "title": "Allow creating test cases",
+      "description": "Off by default. On (with Read-only off): Claude may create new test cases, at most 5 at a time, only in the Allowed projects (required; Allowed runs must be empty). Existing cases are never changed or deleted.",
+      "default": false
     },
     "toolsets": {
       "type": "string",

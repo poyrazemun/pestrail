@@ -19,6 +19,7 @@ from collections.abc import MutableMapping
 ROOTS_FLAG = "--attachment-roots"
 PLACEHOLDER = "${"
 _OFF = {"0", "false", "no", "off"}
+_ON = {"1", "true", "yes", "on"}
 
 #: Settings that come from the form (manifest.json "env"); a test keeps the two in sync.
 FORM_VARIABLES = frozenset(
@@ -31,6 +32,7 @@ FORM_VARIABLES = frozenset(
         "TESTRAIL_ALLOWED_RUN_IDS",
         "PESTRAIL_TOOLSETS",
         "PESTRAIL_ENV_FILE",
+        "TESTRAIL_ALLOW_CASE_CREATION",
     }
 )
 #: Harmless settings a user may still set in their environment (timeouts, logging, a
@@ -52,6 +54,18 @@ NO_FOLDERS_MESSAGE = (
     "start in this state, so Claude cannot upload arbitrary files from your computer. In "
     "Claude Desktop open Settings > Extensions > pestrail and either add at least one "
     "Attachment folder or turn Read-only back on, then Save."
+)
+NO_PROJECTS_FOR_CASES_MESSAGE = (
+    "pestrail extension: Allow creating test cases is on, but Allowed projects is empty. "
+    "Test cases may only be created in projects you name. In Claude Desktop open Settings > "
+    "Extensions > pestrail and fill in Allowed projects (or turn Allow creating test cases "
+    "off), then Save."
+)
+RUNS_WITH_CASES_MESSAGE = (
+    "pestrail extension: Allow creating test cases is on, but Allowed runs is set. Test cases "
+    "don't belong to a run, so they could never be created. In Claude Desktop open Settings > "
+    "Extensions > pestrail and either clear Allowed runs (keep Allowed projects) or turn "
+    "Allow creating test cases off, then Save."
 )
 #: Form field titles (manifest.json), used in messages instead of environment variable names.
 PROJECTS, RUNS, TOOL_GROUPS = "Allowed projects", "Allowed runs", "Tool groups"
@@ -96,6 +110,11 @@ def setup_problem(env: MutableMapping[str, str]) -> str | None:
     write_mode = env.get("TESTRAIL_READ_ONLY", "true").strip().lower() in _OFF
     if write_mode and not env.get("TESTRAIL_ATTACHMENT_ROOTS"):
         return NO_FOLDERS_MESSAGE
+    creating = env.get("TESTRAIL_ALLOW_CASE_CREATION", "").strip().lower() in _ON
+    if write_mode and creating and not env.get("TESTRAIL_ALLOWED_PROJECT_IDS"):
+        return NO_PROJECTS_FOR_CASES_MESSAGE
+    if write_mode and creating and env.get("TESTRAIL_ALLOWED_RUN_IDS"):
+        return RUNS_WITH_CASES_MESSAGE
     return invalid_setting(env)
 
 
