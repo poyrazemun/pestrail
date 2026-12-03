@@ -13,6 +13,7 @@ from . import shaping as sh
 from .client import TestRailError
 from .ids import parse_id, parse_id_list, parse_optional_id, resolve_status_filter
 from .serialize import compact
+from .toolsets import TOOLSETS
 
 if TYPE_CHECKING:
     from .server import Registry
@@ -1208,6 +1209,39 @@ def register(reg: "Registry") -> None:
         """The TestRail user this server is logged in as ('me' in get_tests assigned_to)."""
         user = await load_current_user()
         return sh.pick(user, (*sh.USER_FIELDS, "is_admin"))
+
+    @reg.read
+    async def get_pestrail_info() -> dict[str, Any]:
+        """pestrail's version, mode, write limits and rules (no TestRail request)."""
+        from . import __version__
+        from .server import RULES  # here, not at the top: server imports this module
+
+        config = reg.config
+        out: dict[str, Any] = {
+            "version": __version__,
+            "mode": "read-only" if config.read_only else "read-write",
+        }
+        if not config.read_only:
+            projects = [f"P{i}" for i in sorted(config.allowed_project_ids)]
+            runs = [f"R{i}" for i in sorted(config.allowed_run_ids)]
+            # Spelled out: "runs: any" next to a project list was read as "any run anywhere",
+            # but every write must satisfy both limits.
+            out["writes_limited_to"] = {
+                "projects": projects or "any project the TestRail user can write to",
+                "runs": runs or ("any run in those projects" if projects else "any run"),
+            }
+            out["test_case_creation"] = "on" if config.allow_case_creation else "off"
+            roots = len(config.attachment_roots)
+            out["attachment_uploads"] = (
+                f"only from {roots} folder(s) set by the user"
+                if roots
+                else "any readable file (TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH)"
+            )
+        hidden = [group for group in TOOLSETS if group not in config.toolsets]
+        if hidden:
+            out["hidden_tool_groups"] = hidden
+        out["rules"] = list(RULES)
+        return out
 
     @reg.read
     async def get_configs(project_id: ProjectId) -> dict[str, Any]:

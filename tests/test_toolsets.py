@@ -68,8 +68,8 @@ def test_core_keeps_the_daily_workflow():
 
 
 def test_default_registers_every_tool():
-    assert len(names(build())) == 43
-    assert len(names(build(read_only=True))) == 34
+    assert len(names(build())) == 44
+    assert len(names(build(read_only=True))) == 35
 
 
 @pytest.mark.parametrize("read_only", [False, True])

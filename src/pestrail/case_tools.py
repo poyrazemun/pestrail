@@ -438,9 +438,22 @@ def register(reg: Registry) -> None:
         client.build_url("add_case", (sec,))  # method gate and ID checks, no request
 
         params = {"suite_id": sid} if sid else None
-        sections, _ = await client.get_all(
-            "get_sections", pid, key="sections", params=params, max_items=MAX_SECTIONS_SCAN
-        )
+        try:
+            sections, _ = await client.get_all(
+                "get_sections", pid, key="sections", params=params, max_items=MAX_SECTIONS_SCAN
+            )
+        except TestRailError as exc:
+            # TestRail's own words ("suite_id is a required field", "... not a valid test
+            # suite") don't say what to do; the request was refused either way.
+            if exc.status_code == 400 and "suite" in exc.message.lower():
+                raise TestRailError(
+                    f"Project {pid} has several suites: pass the suite_id of the section's "
+                    f"suite in project {pid} (see get_suites). Nothing was sent."
+                    if sid is None
+                    else f"Suite {sid} is not a suite of project {pid} (see get_suites). "
+                    "Nothing was sent."
+                ) from None
+            raise
         section = next((s for s in sections if isinstance(s, dict) and s.get("id") == sec), None)
         if section is None:
             raise TestRailError(
@@ -601,3 +614,9 @@ def register(reg: Registry) -> None:
                     "note": f"Stopped at case {index + 1} of {len(bodies)}. " + CREATION_NOTE,
                 }
         return {"created": created, "count": len(created), "note": CREATION_NOTE}
+
+    # The limit is known now; naming it lets the model answer "where can you add cases?"
+    # (clients such as Claude Desktop don't pass the server instructions on).
+    allowed = ", ".join(f"P{i}" for i in sorted(config.allowed_project_ids))
+    for name in ("add_case", "add_cases"):
+        reg.add_to_description(name, f"Allowed projects: {allowed}.")

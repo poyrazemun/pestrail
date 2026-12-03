@@ -37,6 +37,8 @@ plans. These workflows get the most out of it.
 - Tests in a run: `get_tests(run_id)`, filtered with `status` (e.g. `["Failed", "Retest"]`)
   and `assigned_to` (`"me"`, user IDs or `"unassigned"`).
 - Who am I: `get_current_user`. Look up a colleague: `get_user_by_email`.
+- pestrail itself (version, read-only or not, where it may write, whether it can create
+  cases): `get_pestrail_info`. Check it instead of guessing what is allowed.
 
 Big lists come back in pages: when `paging.has_more` is true, call again with
 `offset=paging.next_offset`. Prefer filters over `fetch_all` on large projects.

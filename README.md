@@ -17,11 +17,12 @@ attachments and, only if you turn it on, new test cases. See [docs/safety.md](ht
 
 ## Tools
 
-- **Read (34):** projects, suites, sections, cases (with their change history), case/result
+- **Read (35):** projects, suites, sections, cases (with their change history), case/result
   fields, case types, templates, statuses, priorities, configs, milestones, plans, runs
   (and a one-call run summary: counts per status and assignee, failed and blocked tests),
   tests (e.g. only the ones assigned to you), results, attachment lists (name, type, size;
-  the content is never downloaded), users, the current user.
+  the content is never downloaded), users, the current user, and `get_pestrail_info`
+  (pestrail's own version, mode, write limits and rules).
 - **Write (9, hidden in read-only mode):** `add_result`, `add_result_for_case`,
   `add_results_for_cases` (report a whole test session in one call),
   `add_result_with_attachments`, and `add_attachment_to_result` / `_run` / `_case` /
@@ -139,7 +140,8 @@ pestrail never checks for updates itself: it only talks to your TestRail.
 - **Get notified:** on [GitHub](https://github.com/poyrazemun/pestrail), click
   **Watch > Custom**, tick **Releases** and apply. Or follow the
   [release feed](https://github.com/poyrazemun/pestrail/releases.atom).
-- **Check your version:** ask the assistant *"Which pestrail version is running?"*.
+- **Check your version:** ask the assistant *"Which pestrail version is running?"* (it
+  answers with `get_pestrail_info`).
 - **Claude Desktop extension:** it doesn't update itself. Download the new
   `pestrail-X.Y.Z.mcpb` from the [latest release](https://github.com/poyrazemun/pestrail/releases/latest)
   and open it with Claude Desktop. Your settings are kept.
