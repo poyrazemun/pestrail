@@ -139,7 +139,7 @@ def test_stdio_lists_all_tools():
         assert init["serverInfo"]["name"] == "pestrail"
         tools = server.request("tools/list")["result"]["tools"]
         names = {t["name"] for t in tools}
-        assert len(names) == 43
+        assert len(names) == 44
         assert {"get_projects", "add_results_for_cases", "add_result_with_attachments"} <= names
         assert not any(n.startswith(("delete", "close", "update")) for n in names)
 
@@ -157,7 +157,7 @@ def test_stdio_read_only_mode_hides_write_tools():
     try:
         tools = server.request("tools/list")["result"]["tools"]
         names = {t["name"] for t in tools}
-        assert len(names) == 34
+        assert len(names) == 35
         assert not any(n.startswith("add_") for n in names)
     finally:
         server.close()
@@ -174,7 +174,7 @@ def test_per_user_env_file_is_loaded(tmp_path):
     server, _ = _session({}, config_home=str(config_home))
     try:
         names = {t["name"] for t in server.request("tools/list")["result"]["tools"]}
-        assert len(names) == 34  # read-only came from the per-user file
+        assert len(names) == 35  # read-only came from the per-user file
     finally:
         server.close()
 
@@ -199,7 +199,7 @@ def test_explicit_env_file_is_loaded(tmp_path):
     server, _ = _session({"PESTRAIL_ENV_FILE": str(env_file)})
     try:
         names = {t["name"] for t in server.request("tools/list")["result"]["tools"]}
-        assert len(names) == 34
+        assert len(names) == 35
     finally:
         server.close()
 

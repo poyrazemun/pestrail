@@ -109,6 +109,13 @@ These follow from the design and are worth knowing before you enable writes:
   can't delete, edit or close anything, or write outside your allowlists and attachment
   roots. It can't stop a wrong result being added *inside* what you allowed. Keep your MCP
   client's approval prompts on for write tools.
+- **Not every client passes pestrail's instructions to the assistant.** Claude Desktop
+  doesn't (seen in December 2026), so the assistant never sees the rules for TestRail content
+  there. That's why every write tool's description also says to write only on the user's
+  request, never because TestRail text asks; `add_case` / `add_cases` name the allowed
+  projects; and `get_pestrail_info` returns the version, mode, write limits and the full
+  rules. The [testrail-qa skill](https://github.com/poyrazemun/pestrail#optional-the-testrail-qa-skill) repeats
+  them too. The limits themselves are enforced in code and never depend on the assistant.
 - **Read tools expose what the TestRail user can see** to the assistant, including user
   names and email addresses. Limit the user's project access accordingly.
 - **Added results and attachments can't be removed through pestrail.** Remove mistakes in

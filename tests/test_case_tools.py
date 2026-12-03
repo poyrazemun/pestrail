@@ -569,3 +569,35 @@ def test_lookalike_titles_count_as_duplicates(api, title):
 def test_an_invisible_title_is_refused():
     with pytest.raises(TestRailError, match="needs a title"):
         _body(NewCase(title="\u200b\u200d"))
+
+
+# ----------------------------------------------------------------- 81, 82: guidance and suites
+
+
+def test_case_tools_name_the_allowed_projects():
+    descriptions = {t.name: t.description or "" for t in asyncio.run(build().list_tools())}
+    for name in ("add_case", "add_cases"):
+        assert descriptions[name].endswith(f"Allowed projects: P{PROJECT}."), name
+
+
+@pytest.mark.parametrize(
+    ("suite", "testrail_error", "message"),
+    [
+        (None, "Field :suite_id is a required field.", "has several suites: pass the suite_id"),
+        (4, "Field :suite_id is not a valid test suite.", "Suite 4 is not a suite of project 1"),
+    ],
+)
+def test_projects_with_several_suites_get_a_clear_message(api, suite, testrail_error, message):
+    api.get(url__startswith=API + f"get_sections/{PROJECT}").mock(
+        return_value=httpx.Response(400, json={"error": testrail_error})
+    )
+    args = {**BASE, "title": "t", **({"suite_id": suite} if suite else {})}
+    text = error_of(build(), "add_case", args)
+    assert message in text and "Nothing was sent" in text and posts(api) == []
+
+
+def test_other_section_lookup_errors_are_passed_on(api):
+    api.get(url__startswith=API + f"get_sections/{PROJECT}").mock(
+        return_value=httpx.Response(403, json={"error": "No access to the project."})
+    )
+    assert "No access to the project" in error_of(build(), "add_case", {**BASE, "title": "t"})
