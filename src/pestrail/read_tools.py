@@ -216,26 +216,27 @@ async def list_page(
     past the budget are left out and ``paging.next_offset`` points at the first one, so
     MCP clients never reject a result as too large and nothing is skipped.
     """
-    params = {k: v for k, v in (params or {}).items() if v is not None}
+    params = dict(params or {})  # None values are left out by client.build_url
     client = reg.client
     budget = reg.config.max_output_chars
+    if limit:
+        params["limit"] = limit
+    if offset:
+        params["offset"] = offset
 
     if fetch_all:
-        if limit:
-            params["limit"] = limit
-        if offset:
-            params["offset"] = offset
         # Stop requesting pages once the shaped items already exceed the output budget:
         # anything beyond it would be fetched only to be discarded. Items are shaped once,
         # in a worker thread, and reused below.
         shaped_so_far: list[dict[str, Any]] = []
-        used = [_ENVELOPE_CHARS]
+        used = _ENVELOPE_CHARS
 
         async def budget_full(collected: list[Any]) -> bool:
+            nonlocal used
             new = await shape_all(shape, collected[len(shaped_so_far) :])
-            used[0] += sum(len(compact(s)) + 2 for s in new)
+            used += sum(len(compact(s)) + 2 for s in new)
             shaped_so_far.extend(new)
-            return used[0] > budget
+            return used > budget
 
         items, truncated = await client.get_all(
             method, *path_args, key=key, params=params, max_items=max_items, stop=budget_full
@@ -262,10 +263,6 @@ async def list_page(
         out["paging"] = all_paging
         return out
 
-    if limit:
-        params["limit"] = limit
-    if offset:
-        params["offset"] = offset
     items, meta = await client.get_page(method, *path_args, key=key, params=params)
     if not meta.get("paginated"):
         # TestRail < 6.7 returns bare lists and ignores limit/offset, so the whole list
@@ -352,16 +349,28 @@ def register(reg: "Registry") -> None:
     client = reg.client
     me: dict[str, int] = {}  # the logged-in user's ID, cached for the session
 
+    async def load_current_user() -> Any:
+        """get_current_user from TestRail; remembers the user's ID for 'me'."""
+        user = await client.get("get_current_user")
+        if isinstance(user, dict) and isinstance(user.get("id"), int):
+            me["id"] = user["id"]
+        return user
+
     async def current_user_id() -> int:
         if "id" not in me:
-            await get_current_user()
+            await load_current_user()
         if "id" not in me:
             raise TestRailError("TestRail did not return the current user's ID.")
         return me["id"]
 
+    async def status_filter(value: Any) -> list[int] | None:
+        """A status filter (IDs or names) -> status IDs; the list is read only when needed."""
+        statuses = await client.get_statuses() if value else []
+        return resolve_status_filter(value, statuses)
+
     async def resolve_assignees(value: list[int | str] | int | str) -> set[int | None]:
         """User IDs / 'me' / 'unassigned' -> set of assignedto_id values (None = nobody)."""
-        parts = value if isinstance(value, list) else [v for v in str(value).split(",")]
+        parts = value if isinstance(value, list) else str(value).split(",")
         parts = [p.strip() if isinstance(p, str) else p for p in parts]
         parts = [p for p in parts if p != ""]
         if not parts:
@@ -379,7 +388,7 @@ def register(reg: "Registry") -> None:
                 wanted.add(parse_id(part, "user"))
         return wanted
 
-    def single(obj: dict[str, Any], text_format: str) -> dict[str, Any]:
+    def fit_single(obj: dict[str, Any], text_format: str) -> dict[str, Any]:
         """Keep a single-object response within the output budget (see sh.fit_object)."""
         budget = reg.config.max_output_chars
         fitted, cut = sh.fit_object(obj, budget - _NOTE_RESERVE)
@@ -391,6 +400,20 @@ def register(reg: "Registry") -> None:
             if text_format == "raw":
                 fitted["note"] += " text_format='markdown' is usually much shorter."
         return fitted
+
+    async def single_detail(
+        obj: Any, text_format: sh.CommentFormat, labels: dict[int, str] | None = None
+    ) -> dict[str, Any]:
+        """One case or test made readable (sh.detail), with its status label if given, and
+        fitted to the budget: CPU work for large rich text, so all in one worker thread."""
+
+        def work() -> dict[str, Any]:
+            detail = sh.detail(obj, fmt=text_format)
+            if labels is not None:
+                detail = sh.with_status(detail, labels)
+            return fit_single(detail, text_format)
+
+        return await asyncio.to_thread(work)
 
     # ------------------------------------------------------------------ projects / suites
 
@@ -527,8 +550,7 @@ def register(reg: "Registry") -> None:
         Rich-text fields (description, steps, expected, preconditions) are made readable.
         """
         case = await client.get("get_case", parse_id(case_id, "case"))
-        detail = await asyncio.to_thread(sh.detail, case, fmt=text_format)
-        return single(detail, text_format)
+        return await single_detail(case, text_format)
 
     @reg.read
     async def get_history_for_case(
@@ -783,9 +805,8 @@ def register(reg: "Registry") -> None:
         wanted: set[int | None] = set()  # never empty once resolved
         if assigned_to is not None and assigned_to != []:
             wanted = await resolve_assignees(assigned_to)
-        statuses = await client.get_statuses() if status else []
         labels = await reg.status_labels()
-        params: dict[str, Any] = {"status_id": resolve_status_filter(status, statuses)}
+        params: dict[str, Any] = {"status_id": await status_filter(status)}
 
         def shape(t: dict[str, Any]) -> dict[str, Any]:
             return sh.with_status(sh.pick(t, sh.TEST_FIELDS), labels)
@@ -802,11 +823,7 @@ def register(reg: "Registry") -> None:
             # is still checked below and paging is done here, on the filtered list.
             params["assignedto_id"] = sorted(i for i in wanted if i is not None)
         items, truncated = await client.get_all(
-            "get_tests",
-            rid,
-            key="tests",
-            params={k: v for k, v in params.items() if v is not None},
-            max_items=max_items,
+            "get_tests", rid, key="tests", params=params, max_items=max_items
         )
         mine = [t for t in items if isinstance(t, dict) and t.get("assignedto_id") in wanted]
         out = await page_locally(
@@ -838,7 +855,7 @@ def register(reg: "Registry") -> None:
         """
         rid = parse_id(run_id, "run")
         if list_status is not None and list_status != "" and list_status != []:
-            listed = set(resolve_status_filter(list_status, await client.get_statuses()) or [])
+            listed = set(await status_filter(list_status) or [])
         else:
             listed = await default_attention_statuses()
         labels = await reg.status_labels()
@@ -908,8 +925,7 @@ def register(reg: "Registry") -> None:
         """
         labels = await reg.status_labels()
         test = await client.get("get_test", parse_id(test_id, "test"))
-        detail = await asyncio.to_thread(sh.detail, test, fmt=text_format)
-        return single(sh.with_status(detail, labels), text_format)
+        return await single_detail(test, text_format, labels)
 
     # ------------------------------------------------------------------ results
 
@@ -938,7 +954,7 @@ def register(reg: "Registry") -> None:
         2000); full_comment=true returns them whole, include_comments=false leaves them out.
         """
         tid = parse_id(test_id, "test")
-        statuses = await client.get_statuses() if status else []
+        status_ids = await status_filter(status)
         labels = await reg.status_labels()
         shape = sh.result_shape(
             labels,
@@ -947,10 +963,7 @@ def register(reg: "Registry") -> None:
             full_comment=full_comment,
             comment_format=comment_format,
         )
-        params = {
-            "status_id": resolve_status_filter(status, statuses),
-            "defects_filter": defects_filter,
-        }
+        params = {"status_id": status_ids, "defects_filter": defects_filter}
         if result_id is not None and result_id != "":
             rid = parse_id(result_id, "result")
 
@@ -961,7 +974,7 @@ def register(reg: "Registry") -> None:
                 "get_results",
                 tid,
                 key="results",
-                params={k: v for k, v in params.items() if v is not None},
+                params=params,
                 max_items=RESULT_LOOKUP_MAX,
                 stop=lambda collected: any(is_match(r) for r in collected),  # stop once found
             )
@@ -1009,7 +1022,7 @@ def register(reg: "Registry") -> None:
     ) -> dict[str, Any]:
         """List results (newest first) for a case within a run. Comment options as in
         get_results."""
-        statuses = await client.get_statuses() if status else []
+        status_ids = await status_filter(status)
         labels = await reg.status_labels()
         return await list_page(
             reg,
@@ -1024,10 +1037,7 @@ def register(reg: "Registry") -> None:
                 full_comment=full_comment,
                 comment_format=comment_format,
             ),
-            params={
-                "status_id": resolve_status_filter(status, statuses),
-                "defects_filter": defects_filter,
-            },
+            params={"status_id": status_ids, "defects_filter": defects_filter},
             limit=limit,
             offset=offset,
             budget_hint=results_budget_hint(include_comments),
@@ -1056,10 +1066,10 @@ def register(reg: "Registry") -> None:
         For a big run use include_comments=false; read one comment in full with
         get_results(test_id, result_id=..., full_comment=true).
         """
-        statuses = await client.get_statuses() if status else []
+        status_ids = await status_filter(status)
         labels = await reg.status_labels()
         params = {
-            "status_id": resolve_status_filter(status, statuses),
+            "status_id": status_ids,
             "created_after": to_timestamp(created_after),
             "created_before": to_timestamp(created_before),
             "created_by": parse_id_list(created_by, "user"),
@@ -1196,9 +1206,7 @@ def register(reg: "Registry") -> None:
     @reg.read
     async def get_current_user() -> dict[str, Any]:
         """The TestRail user this server is logged in as ('me' in get_tests assigned_to)."""
-        user = await client.get("get_current_user")
-        if isinstance(user, dict) and isinstance(user.get("id"), int):
-            me["id"] = user["id"]
+        user = await load_current_user()
         return sh.pick(user, (*sh.USER_FIELDS, "is_admin"))
 
     @reg.read

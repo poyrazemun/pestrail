@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +29,18 @@ DISCLAIMER = (
 
 class ReleaseError(Exception):
     pass
+
+
+#: Timestamp of every entry in the release zips (.mcpb, skill), so builds are repeatable.
+FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
+
+
+def write_zip_entry(archive: zipfile.ZipFile, name: str, data: bytes) -> None:
+    """Add one file with a fixed timestamp, fixed permissions and LF line endings."""
+    info = zipfile.ZipInfo(name, date_time=FIXED_ZIP_TIME)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o644 << 16
+    archive.writestr(info, data.replace(b"\r\n", b"\n"))
 
 
 def package_version(root: Path | None = None) -> str:
@@ -119,8 +132,9 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         output = check(argv[2]) if argv[1] == "check" else notes(argv[2])
-    except (ReleaseError, OSError) as exc:
-        print(f"release check failed: {exc}", file=sys.stderr)
+    except (ReleaseError, OSError, KeyError, ValueError) as exc:
+        # KeyError / ValueError: a malformed manifest, pyproject or server.json.
+        print(f"release check failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     sys.stdout.write(output if output.endswith("\n") else output + "\n")
     return 0

@@ -105,9 +105,11 @@ is off and can be turned on in pestrail's settings.
 3. Check the fields if unsure: `get_templates(project_id)`, `get_case_fields`. A list of
    steps needs a Steps template, one text needs a Text template.
 4. Preview with `dry_run=true` and show the user every case (title, steps, expected
-   results). Up to 5 cases per `add_cases` call.
+   results). Up to 5 cases per `add_cases` call; if the preview is refused as too large,
+   send fewer cases per call.
 5. After the user's OK, send it. Report the new case IDs (`C…`). A refused duplicate title
-   means the case may already exist: show it instead of forcing `allow_duplicate`.
+   means the case may already exist: show it instead of forcing `allow_duplicate`. After a
+   timeout, check `get_cases` for the section before sending again.
 
 ## Writing style
 

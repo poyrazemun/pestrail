@@ -178,7 +178,7 @@ def test_real_call_still_sends_by_default(mock_api, roots):
         ("add_result", {"test_id": 678, "status": "Untested"}, "Untested"),
         ("add_result", {"test_id": 678}, "Nothing to add"),
         ("add_result_for_case", {"run_id": 56, "case_id": 1, "custom_fields": {"env": "x"}},
-         "must be a system name"),
+         "must be a result field's system name"),
         ("add_results_for_cases",
          {"run_id": 56, "results": [{"case_id": 1, "status": "Passed"}, {"case_id": 2}]},
          "Nothing was sent"),

@@ -12,7 +12,8 @@ dependencies as they were at release time, never a version published later, so a
 dependency hijacked after the release cannot reach extension users.
 
 Entries are written in a fixed order with a fixed timestamp and LF line endings, so the
-same commit (and the same --exclude-newer value) gives a byte-identical bundle on any OS.
+same commit (and the same --exclude-newer value) gives a bundle with identical contents on
+any OS (the compressed bytes may differ with the zlib version).
 """
 
 from __future__ import annotations
@@ -32,7 +33,6 @@ FILES = {
     "server/main.py": "mcpb/server/main.py",
     "LICENSE": "LICENSE",
 }
-_FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 _TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
 
@@ -46,17 +46,14 @@ def build(out_dir: Path, root: Path | None = None, *, exclude_newer: str | None 
     target = out_dir / f"pestrail-{version}.mcpb"
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         for name, source in FILES.items():
-            data = (root / source).read_bytes().replace(b"\r\n", b"\n")
+            data = (root / source).read_bytes()  # LF line endings: write_zip_entry
             if name == "pyproject.toml" and exclude_newer is not None:
                 data = data.rstrip(b"\n") + (
                     b"\n\n# Added at release time (build_mcpb.py --exclude-newer): dependencies\n"
                     b"# are installed as they were when this release was published.\n"
                     b'[tool.uv]\nexclude-newer = "' + exclude_newer.encode("ascii") + b'"\n'
                 )
-            info = zipfile.ZipInfo(name, date_time=_FIXED_TIME)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            bundle.writestr(info, data)
+            release_check.write_zip_entry(bundle, name, data)
     return target
 
 

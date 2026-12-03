@@ -47,6 +47,7 @@ def _load_dotenv() -> None:
 #: logs every request URL at INFO, and httpcore's DEBUG output includes response headers
 #: (e.g. Set-Cookie session cookies).
 QUIET_LOGGERS = ("httpx", "httpcore")
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 
 def configure_logging(level: str) -> None:
@@ -65,13 +66,24 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--version", action="version", version=f"pestrail {__version__}")
     parser.add_argument(
         "--log-level",
-        default=os.environ.get("PESTRAIL_LOG_LEVEL", "WARNING"),
-        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        # argparse applies type= to a text default (so "debug" works) but checks choices
+        # only for command-line values, so PESTRAIL_LOG_LEVEL is checked below.
+        default=(os.environ.get("PESTRAIL_LOG_LEVEL") or "").strip() or "WARNING",
+        type=str.upper,
+        choices=LOG_LEVELS,
         help="Log level for stderr output (default: WARNING).",
     )
     args = parser.parse_args(argv)
+    level: str = args.log_level
+    if level not in LOG_LEVELS:
+        print(
+            f"pestrail: configuration error: PESTRAIL_LOG_LEVEL must be one of "
+            f"{', '.join(LOG_LEVELS)}, got {args.log_level[:40]!r}",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
-    configure_logging(args.log_level)
+    configure_logging(level)
 
     from .config import ConfigError, env_file_location, load_config
 

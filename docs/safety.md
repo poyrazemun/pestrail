@@ -15,7 +15,7 @@ misconfiguration doesn't cause damage.
 | **Input limits** | Sizes are capped (see [Limits](#limits)). Bulk calls validate every entry before sending anything. |
 | **Dry run** | Every write tool takes `dry_run=true`: all checks above run (including the allowlist lookups), and the exact request is returned instead of sent. |
 | **Secrets** | The API key is never logged, returned or put in URLs, and is removed from every result and error message. HTTP library logs stay at WARNING even in DEBUG mode. |
-| **Safe configuration** | No implicit `.env` from the working directory (and no `${VAR}` expansion in it), plain `http://` refused except for a TestRail on the same machine (reached without any proxy), OS trust store for TLS. The Claude Desktop extension ignores pestrail settings from your environment that its form doesn't offer. |
+| **Safe configuration** | No implicit `.env` from the working directory (and no `${VAR}` expansion in it); with the API key in the environment, a `.env` file can't change where it is sent or switch safety settings; plain `http://` refused except for a TestRail on the same machine (reached without any proxy), OS trust store for TLS. The Claude Desktop extension ignores pestrail settings from your environment that its form doesn't offer. |
 
 ## Limiting where writes can go
 
@@ -35,14 +35,25 @@ set, a write must satisfy both.
 Off by default. With `TESTRAIL_ALLOW_CASE_CREATION=true` (write mode), pestrail:
 
 - creates cases only in `TESTRAIL_ALLOWED_PROJECT_IDS` (required; it won't start without it)
-  and only in a section that belongs to that project. It can't be combined with
-  `TESTRAIL_ALLOWED_RUN_IDS`, because a case belongs to no run;
+  and only in a section that belongs to that project, in a suite it confirms belongs to that
+  project too. It can't be combined with `TESTRAIL_ALLOWED_RUN_IDS`, because a case belongs
+  to no run;
 - checks every field against your TestRail: it must exist, be active and apply to that
-  project and template, and required fields must be given;
+  project and template, and required fields must be given. The template the fields were
+  checked against is always sent, so TestRail can't use a different one;
+- accepts steps only as `{content, expected}` (at most 100), also when they come in
+  `custom_fields`, and IDs only as numbers or names (`true` is not an ID; a name several
+  entries share is refused);
 - refuses a title that already exists in the section (or twice in one call) unless
-  `allow_duplicate=true`;
+  `allow_duplicate=true`. Titles are compared ignoring case, extra spaces, invisible
+  characters and look-alike forms (e.g. full-width letters);
 - creates at most 5 cases per call, checks all of them before sending the first, and
   stops at the first refusal, reporting exactly what was created;
+- refuses cases whose preview (`dry_run`) wouldn't fit the tool response size in full, so
+  you always see everything before it is created. A case may be at most 50,000 characters,
+  one call at most 100,000;
+- if TestRail doesn't answer in time, says the case may still have been created, so it is
+  checked (e.g. `get_cases`) before trying again;
 - only ever calls `add_case`: existing cases are never edited, moved or deleted, and runs
   are not touched. A case created by mistake has to be removed in TestRail itself.
 
@@ -59,13 +70,16 @@ Files are read from the machine running pestrail. pestrail:
 - resolves relative paths against the roots, never against the server's working directory,
   and requires the roots themselves to be full paths;
 - accepts only existing regular files up to TestRail's 256 MB limit;
+- opens the file, then checks again that its path still leads inside a root and to the very
+  file it opened, so a file or folder swapped for a link between the check and the upload
+  is refused;
 - in `add_result_with_attachments`, checks every file **before** creating the result, so a
   bad path creates nothing. If an upload fails afterwards, the response lists exactly what
   succeeded; nothing is rolled back, because nothing can be deleted.
 
 Choose roots that only you (and tools you trust) can write to. A process that can write
-into a root could swap a file between pestrail's check and the upload, or place a hard link
-there; pestrail itself never writes files.
+into a root could still place a hard link there (it looks like an ordinary file inside the
+root); pestrail itself never writes files.
 
 ## Limits
 
@@ -78,11 +92,11 @@ there; pestrail itself never writes files.
 | Files per `add_result_with_attachments` | 20 |
 | Attachment size | 256 MB |
 | `fetch_all` | 1,000 items by default, `max_items` up to 5,000 |
-| TestRail response size | 20 MB (refused while streaming, never fully loaded) |
+| TestRail response size | 20 MB (refused while streaming, never fully loaded); 64 MB in total across the pages of one `fetch_all` walk, which then stops as cut |
 | Attachment content | Never downloaded or read: attachments are only listed (name, type, size). `get_attachment` is not in the method allowlist |
 | Tool response size | 40,000 characters per response by default (`PESTRAIL_MAX_OUTPUT_CHARS`), for every tool: larger list pages continue via `paging.next_offset`, an oversized object has its longest texts cut and then its largest lists shortened, with a note |
 | TestRail error text | Cut at 500 characters |
-| API key | Never in logs or tool output: it is removed (`********`) from every result and error, even if a server echoes the request headers back |
+| API key | Never in logs or tool output: it is removed (`********`) from every TestRail response as soon as it arrives, before anything is shortened, and again from every result and error, even if a server echoes the request headers back |
 | Result comments | Rich-text HTML converted to Markdown, then cut at 2,000 characters by default (`comment_max_chars`, up to 50,000, or `full_comment=true`) |
 | Rate limiting (HTTP 429) | Follows `Retry-After`: up to 3 retries and 30 s in total. A longer requested wait fails right away and says how long. |
 

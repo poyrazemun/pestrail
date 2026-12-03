@@ -4,29 +4,35 @@ Safety model
 ------------
 Every request goes through :meth:`TestRailClient._request`, which refuses any
 API method that is not in :data:`ALLOWED_METHODS` *before* a request is built.
-There are deliberately no ``delete_*``, ``close_*``, ``update_*``, ``move_*``
-or case/suite/section ``add_*`` methods in the allowlist. Adding one requires
-editing this file, and ``tests/test_client.py`` fails if anything
+There are deliberately no ``delete_*``, ``close_*``, ``update_*``, ``move_*`` or
+``copy_*`` methods, and no suite/section/run/plan ``add_*`` methods, in the allowlist.
+The only ``add_*`` methods add results and attachments, plus ``add_case`` (a NEW case;
+only with TESTRAIL_ALLOW_CASE_CREATION=true, see :data:`OPT_IN_WRITE_METHODS`). Adding a
+method requires editing this file, and ``tests/test_client.py`` fails if anything
 destructive appears here.
+
+Every response is cleaned of the API key (in any form it travels in) right after it is
+parsed, before anything can shorten or reshape it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import email.utils
+import inspect
 import logging
 import re
 import ssl
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 from . import __version__
-from .config import Config, is_loopback
+from .config import REDACTED, Config, is_loopback, secret_forms
 
 logger = logging.getLogger(__name__)
 
@@ -111,9 +117,15 @@ STATUS_CACHE_TTL = 300.0
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 #: Refuse to parse JSON bodies larger than this (protects memory / MCP context).
 MAX_RESPONSE_BYTES = 20 * 1024 * 1024
+#: Most bytes get_all reads across all pages of one walk; it stops (as truncated) there.
+MAX_TOTAL_RESPONSE_BYTES = 64 * 1024 * 1024
+#: Bodies at least this large are parsed (and cleaned of the key) in a worker thread.
+_THREAD_PARSE_BYTES = 256 * 1024
 
 PathArg = int | str
 Params = Mapping[str, Any]
+#: Reads a file for upload: (path, byte limit) -> its content.
+Reader = Callable[[Path, int], bytes]
 _GUID_RE = re.compile(
     r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
 )
@@ -171,16 +183,21 @@ def _parse_retry_after(value: str | None) -> float:
     return max(0.0, min(delay, MAX_RETRY_DELAY))
 
 
-def read_upload(path: Path, limit: int) -> bytes:
-    """Read a file for upload, never holding more than ``limit`` + 1 bytes in memory."""
-    with path.open("rb") as fh:
-        data = fh.read(limit + 1)
+def read_limited(fh: BinaryIO, limit: int, name: str) -> bytes:
+    """Read an open file, never holding more than ``limit`` + 1 bytes in memory."""
+    data = fh.read(limit + 1)
     if len(data) > limit:
         raise TestRailError(
-            f"File {path.name} is larger than TestRail's {limit // (1024 * 1024)} MB limit "
+            f"File {name} is larger than TestRail's {limit // (1024 * 1024)} MB limit "
             "(it may have grown since it was checked)."
         )
     return data
+
+
+def read_upload(path: Path, limit: int) -> bytes:
+    """A plain upload reader (no attachment-root re-check; see attachments.read_attachment)."""
+    with path.open("rb") as fh:
+        return read_limited(fh, limit, path.name)
 
 
 def build_ssl_context(config: Config) -> ssl.SSLContext:
@@ -207,11 +224,50 @@ _MAX_ERROR_DETAIL = 300
 MAX_ERROR_MESSAGE_CHARS = 500
 
 
-def describe_network_error(method: str, exc: httpx.HTTPError, secret: str) -> str:
+def redact_text(text: str, secrets: Sequence[str]) -> str:
+    """Replace every secret form in ``text``. Call it before any cut: a cut can split a
+    secret so that the rest no longer matches."""
+    for secret in secrets:
+        if secret and secret in text:
+            text = text.replace(secret, REDACTED)
+    return text
+
+
+def redact_data(data: Any, secrets: Sequence[str]) -> Any:
+    """Replace every secret form in all strings (keys and values) of parsed JSON, in place.
+
+    Parsing has already undone JSON escaping, so a key sent back as "a\\u0062c" is caught
+    here too. Iterative, so deeply nested data can't exhaust the recursion limit.
+    """
+    if not secrets:
+        return data
+    if isinstance(data, str):
+        return redact_text(data, secrets)
+    stack: list[Any] = [data] if isinstance(data, (dict, list)) else []
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            for index, value in enumerate(node):
+                if isinstance(value, str):
+                    node[index] = redact_text(value, secrets)
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+            continue
+        for key, value in list(node.items()):
+            if isinstance(value, str):
+                value = redact_text(value, secrets)
+            elif isinstance(value, (dict, list)):
+                stack.append(value)
+            clean_key = redact_text(key, secrets) if isinstance(key, str) else key
+            if clean_key != key:
+                del node[key]
+            node[clean_key] = value
+    return data
+
+
+def describe_network_error(method: str, exc: httpx.HTTPError, secrets: Sequence[str]) -> str:
     """Turn an httpx transport error into an actionable message without leaking secrets."""
-    detail = (str(exc) or type(exc).__name__).strip()
-    if secret:
-        detail = detail.replace(secret, "********")
+    detail = redact_text((str(exc) or type(exc).__name__).strip(), secrets)
     if len(detail) > _MAX_ERROR_DETAIL:
         detail = detail[:_MAX_ERROR_DETAIL] + "..."
     lowered = detail.lower()
@@ -230,6 +286,17 @@ def describe_network_error(method: str, exc: httpx.HTTPError, secret: str) -> st
     else:
         hint = "Check your network connection and TESTRAIL_URL."
     return f"Could not reach TestRail ({method}): {type(exc).__name__}: {detail}. {hint}"
+
+
+def _maybe_processed(http_method: str, exc: httpx.HTTPError) -> str:
+    """For a write that failed after the connection was made: TestRail may have done it
+    anyway, so a blind retry could add it twice."""
+    if http_method != "POST" or isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return ""
+    return (
+        " TestRail may still have received and saved it: check first (e.g. get_cases or "
+        "get_results) before sending it again."
+    )
 
 
 def extract_items(data: Any, key: str) -> tuple[list[Any], dict[str, Any]]:
@@ -260,11 +327,11 @@ class TestRailClient:
         self,
         config: Config,
         *,
-        transport: httpx.AsyncBaseTransport | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         max_retries: int = MAX_RETRIES_429,
         max_total_wait: float = MAX_TOTAL_RETRY_WAIT,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
+        max_total_bytes: int = MAX_TOTAL_RESPONSE_BYTES,
     ) -> None:
         self._config = config
         self._base = f"{config.url}/index.php?/api/v2/"
@@ -272,6 +339,9 @@ class TestRailClient:
         self._max_retries = max_retries
         self._max_total_wait = max_total_wait
         self._max_response_bytes = max_response_bytes
+        self._max_total_bytes = max_total_bytes
+        #: Forms of the API key removed from every response (see config.secret_forms).
+        self._secrets = secret_forms(config)
         # Uploads of large files need more time to send and for TestRail to process,
         # but connecting should fail as fast as any other request.
         self._upload_timeout = httpx.Timeout(config.upload_timeout, connect=config.timeout)
@@ -281,7 +351,6 @@ class TestRailClient:
             headers={"Accept": "application/json", "User-Agent": f"pestrail/{__version__}"},
             follow_redirects=False,
             verify=build_ssl_context(config),
-            transport=transport,
             # A TestRail on this machine (http allowed only here) is reached directly: an
             # HTTP_PROXY from the environment would otherwise receive the API key in clear.
             trust_env=not is_loopback(urlsplit(config.url).hostname),
@@ -292,10 +361,6 @@ class TestRailClient:
 
     def __repr__(self) -> str:
         return f"TestRailClient(url={self._config.url!r}, read_only={self._config.read_only})"
-
-    @property
-    def read_only(self) -> bool:
-        return self._config.read_only
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -354,18 +419,38 @@ class TestRailClient:
         *,
         params: Params | None = None,
         json_body: Any = None,
-        file_path: Path | None = None,
+        upload: tuple[Path, Reader] | None = None,
     ) -> Any:
+        data, _ = await self._request_sized(
+            method, path_args, params=params, json_body=json_body, upload=upload
+        )
+        return data
+
+    async def _request_sized(
+        self,
+        method: str,
+        path_args: tuple[PathArg, ...] = (),
+        *,
+        params: Params | None = None,
+        json_body: Any = None,
+        upload: tuple[Path, Reader] | None = None,
+    ) -> tuple[Any, int]:
+        """Send one request; returns (parsed and key-cleaned data, body size in bytes).
+
+        ``upload``: (file, reader) for an attachment; the reader returns the file's bytes.
+        """
         url = self.build_url(method, path_args, params)  # validates allowlist first
         http_method = "GET" if method in READ_METHODS else "POST"
 
         attempt = 0
         waited = 0.0
         upload_parts: tuple[str, bytes] | None = None
-        if file_path is not None:
+        file_path = upload[0] if upload is not None else None
+        if upload is not None:
+            path, reader = upload
             # Read off the event loop so large/slow disks do not stall other tool calls.
-            data = await asyncio.to_thread(read_upload, file_path, MAX_UPLOAD_BYTES)
-            upload_parts = (file_path.name, data)
+            data = await asyncio.to_thread(reader, path, MAX_UPLOAD_BYTES)
+            upload_parts = (path.name, data)
         while True:
             if upload_parts is not None:
                 name, data = upload_parts
@@ -391,13 +476,18 @@ class TestRailClient:
                     raise TestRailError(
                         f"Upload of {file_path.name} timed out ({method}). For large files, "
                         f"raise TESTRAIL_UPLOAD_TIMEOUT (now {self._config.upload_timeout:.0f}s)."
+                        + _maybe_processed(http_method, exc)
                     ) from exc
                 raise TestRailError(
                     f"Request to TestRail timed out after {self._config.timeout}s ({method})."
+                    + _maybe_processed(http_method, exc)
                 ) from exc
             except httpx.HTTPError as exc:
+                # The raw key too, even when too short for the general redaction.
+                secrets = (*self._secrets, self._config.api_key.get())
                 raise TestRailError(
-                    describe_network_error(method, exc, self._config.api_key.get())
+                    describe_network_error(method, exc, secrets)
+                    + _maybe_processed(http_method, exc)
                 ) from exc
 
             if response.status_code == 429 and attempt < self._max_retries:
@@ -420,7 +510,11 @@ class TestRailClient:
             break
 
         logger.debug("%s %s -> %d", http_method, method, response.status_code)
-        return self._handle_response(method, response)
+        size = len(response.content)
+        if size >= _THREAD_PARSE_BYTES:
+            # Parsing and cleaning megabytes of JSON would stall other tool calls.
+            return await asyncio.to_thread(self._handle_response, method, response), size
+        return self._handle_response(method, response), size
 
     async def _send_capped(self, method: str, request: httpx.Request) -> httpx.Response:
         """Send ``request`` and read the body with a hard byte limit.
@@ -435,9 +529,8 @@ class TestRailClient:
             # ASCII digits only; more than 15 digits is over any limit (and int() of
             # thousands of digits would raise instead of failing cleanly).
             if declared.isascii() and declared.isdigit():
-                too_long = len(declared) > 15 or int(declared) > self._max_response_bytes
-                if too_long:
-                    size = int(declared) if len(declared) <= 15 else 10**15
+                size = int(declared) if len(declared) <= 15 else 10**15
+                if size > self._max_response_bytes:
                     raise self._too_large(method, response.status_code, size)
             chunks: list[bytes] = []
             size = 0
@@ -466,40 +559,44 @@ class TestRailClient:
             status,
         )
 
-    @staticmethod
-    def _handle_response(method: str, response: httpx.Response) -> Any:
+    def _handle_response(self, method: str, response: httpx.Response) -> Any:
         status = response.status_code
         content = response.content
         if 200 <= status < 300:
             if not content:
                 return None
             try:
-                return response.json()
+                data = response.json()
             except ValueError as exc:
                 raise TestRailError(
                     f"TestRail returned a non-JSON response for {method}.", status
                 ) from exc
+            # Before anything shortens or reshapes it: a cut could split the key so that
+            # the redaction on the way out no longer recognizes it.
+            return redact_data(data, self._secrets)
 
+        if 300 <= status < 400:
+            raise TestRailError(
+                "TestRail redirected the request. Check TESTRAIL_URL "
+                "(use the exact https:// address of your instance).",
+                status,
+            )
         message = ""
         try:
             body = response.json()
             if isinstance(body, dict):
-                message = str(body.get("error") or "")
+                message = redact_text(str(body.get("error") or ""), self._secrets)
         except ValueError:
             pass
         if len(message) > MAX_ERROR_MESSAGE_CHARS:  # TestRail's text, kept short
             message = message[:MAX_ERROR_MESSAGE_CHARS] + "..."
-        if 300 <= status < 400:
-            message = (
-                "TestRail redirected the request. Check TESTRAIL_URL "
-                "(use the exact https:// address of your instance)."
-            )
         hint = _STATUS_HINTS.get(status, "")
         if status in (400, 404) and "unknown method" in message.lower():
             # Not a bad ID: this TestRail version simply lacks the API method.
             hint = "This TestRail version does not support this API method."
-        if status == 429 and response.headers.get("Retry-After"):
-            wait = _parse_retry_after(response.headers.get("Retry-After"))
+        retry_after = response.headers.get("Retry-After")
+        if status == 429 and retry_after:
+            wait = _parse_retry_after(retry_after)
             hint = f"{hint} TestRail asked to wait {wait:.0f}s before retrying."
         if message and hint:
             message = f"{message} ({hint})"
@@ -517,12 +614,23 @@ class TestRailClient:
             raise MethodNotAllowedError(f"{method!r} is not an allowed write method.")
         return await self._request(method, path_args, json_body=body)
 
-    async def upload(self, method: str, *path_args: PathArg, file_path: Path) -> Any:
+    async def upload(
+        self,
+        method: str,
+        *path_args: PathArg,
+        file_path: Path,
+        reader: Reader,
+    ) -> Any:
+        """Upload a file. ``reader(path, limit)`` returns its bytes (in a worker thread).
+
+        Required on purpose: the attachment tools pass attachments.read_attachment, which
+        re-checks the opened file against the attachment roots; no call silently skips that.
+        """
         if not method.startswith("add_attachment_to_"):
             raise MethodNotAllowedError(f"{method!r} is not an attachment upload method.")
         if method not in WRITE_METHODS:
             raise MethodNotAllowedError(f"{method!r} is not an allowed write method.")
-        return await self._request(method, path_args, file_path=file_path)
+        return await self._request(method, path_args, upload=(file_path, reader))
 
     async def get_page(
         self,
@@ -532,8 +640,21 @@ class TestRailClient:
         params: Params | None = None,
     ) -> tuple[list[Any], dict[str, Any]]:
         """Fetch one page of a bulk endpoint. Returns (items, paging_meta)."""
-        data = await self.get(method, *path_args, params=params)
-        return extract_items(data, key)
+        items, meta, _ = await self._get_page_sized(method, *path_args, key=key, params=params)
+        return items, meta
+
+    async def _get_page_sized(
+        self,
+        method: str,
+        *path_args: PathArg,
+        key: str,
+        params: Params | None = None,
+    ) -> tuple[list[Any], dict[str, Any], int]:
+        if method not in READ_METHODS:
+            raise MethodNotAllowedError(f"{method!r} is not a read method.")
+        data, size = await self._request_sized(method, path_args, params=params)
+        items, meta = extract_items(data, key)
+        return items, meta, size
 
     async def get_all(
         self,
@@ -554,16 +675,23 @@ class TestRailClient:
         (e.g. once the caller's output budget is full), saving API calls and rate limit.
         It may be async (e.g. to shape items in a worker thread).
 
+        The walk also stops (as truncated) once the pages read add up to more than
+        ``max_total_bytes`` (MAX_TOTAL_RESPONSE_BYTES), whatever ``max_items`` allows.
+
         Returns (items, truncated).
         """
         base_params = dict(params or {})
         offset = int(base_params.pop("offset", 0) or 0)
         collected: list[Any] = []
+        total_bytes = 0
         while True:
             page_params = dict(base_params)
             if offset:
                 page_params["offset"] = offset
-            items, meta = await self.get_page(method, *path_args, key=key, params=page_params)
+            items, meta, size = await self._get_page_sized(
+                method, *path_args, key=key, params=page_params
+            )
+            total_bytes += size
             if not meta.get("paginated"):
                 # TestRail < 6.7 returns the whole list as a bare array and ignores
                 # limit/offset, so apply the offset here. There are no further pages.
@@ -576,9 +704,12 @@ class TestRailClient:
                 return collected[:max_items], True
             if not more:
                 return collected, False
+            if total_bytes >= self._max_total_bytes:
+                logger.warning("%s: stopped after %d bytes in total", method, total_bytes)
+                return collected, True
             if stop is not None:
                 done = stop(collected)
-                if not isinstance(done, bool):
+                if inspect.isawaitable(done):
                     done = await done
                 if done:
                     return collected, True

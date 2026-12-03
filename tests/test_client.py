@@ -1,28 +1,47 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import dataclasses
+import json
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from pestrail import client as client_module
 from pestrail.client import (
     ALLOWED_METHODS,
     FORBIDDEN_PREFIXES,
+    MAX_ERROR_MESSAGE_CHARS,
     OPT_IN_WRITE_METHODS,
     READ_METHODS,
     WRITE_METHODS,
     MethodNotAllowedError,
     TestRailClient,
     TestRailError,
+    describe_network_error,
     extract_items,
+    read_upload,
+    redact_data,
 )
+from pestrail.config import REDACTED, Secret, secret_forms
+from pestrail.serialize import to_json_text
+from pestrail.server import create_server
 
-from .conftest import API, FAKE_KEY, _no_sleep, make_config, run
+from .conftest import API, FAKE_KEY, _no_sleep, make_config, run, text_of
+
+
+def error_of(server: Any, tool: str, args: dict[str, Any]) -> str:
+    """The message of a tool call that fails."""
+    with pytest.raises(ToolError) as exc:
+        asyncio.run(server.call_tool(tool, args))
+    return str(exc.value)
+
 
 # ----------------------------------------------------------------- allowlist safety
 
@@ -116,7 +135,7 @@ def test_get_rejects_write_method_and_post_rejects_read(client, mock_api):
     with pytest.raises(MethodNotAllowedError):
         run(client.post("get_case", 1))
     with pytest.raises(MethodNotAllowedError):
-        run(client.upload("add_result", 1, file_path=Path("x")))
+        run(client.upload("add_result", 1, file_path=Path("x"), reader=read_upload))
     assert route.call_count == 0
 
 
@@ -202,7 +221,9 @@ def test_upload_is_multipart_with_attachment_field(client, mock_api, tmp_path):
     route = mock_api.post(API + "add_attachment_to_result/5").mock(
         return_value=httpx.Response(200, json={"attachment_id": 42})
     )
-    assert run(client.upload("add_attachment_to_result", 5, file_path=f)) == {"attachment_id": 42}
+    assert run(client.upload("add_attachment_to_result", 5, file_path=f, reader=read_upload)) == {
+        "attachment_id": 42
+    }
     request = route.calls.last.request
     assert request.headers["Content-Type"].startswith("multipart/form-data")
     assert b'name="attachment"; filename="log.txt"' in request.content
@@ -389,7 +410,7 @@ def test_upload_uses_upload_timeout(mock_api, tmp_path):
     route = mock_api.post(API + "add_attachment_to_run/1").mock(
         return_value=httpx.Response(200, json={"attachment_id": 1})
     )
-    run(c.upload("add_attachment_to_run", 1, file_path=f))
+    run(c.upload("add_attachment_to_run", 1, file_path=f, reader=read_upload))
     timeout = route.calls.last.request.extensions["timeout"]
     assert timeout["read"] == 600.0
     assert timeout["write"] == 600.0
@@ -401,7 +422,7 @@ def test_upload_timeout_message(client, mock_api, tmp_path):
     f.write_text("x", encoding="utf-8")
     mock_api.post(API + "add_attachment_to_run/1").mock(side_effect=httpx.WriteTimeout("slow"))
     with pytest.raises(TestRailError, match="TESTRAIL_UPLOAD_TIMEOUT"):
-        run(client.upload("add_attachment_to_run", 1, file_path=f))
+        run(client.upload("add_attachment_to_run", 1, file_path=f, reader=read_upload))
 
 
 def test_retry_after_is_capped():
@@ -654,3 +675,110 @@ def test_api_key_not_in_repr_or_logs(client, mock_api, caplog):
     assert FAKE_KEY not in caplog.text
     encoded = base64.b64encode(f"qa@example.invalid:{FAKE_KEY}".encode()).decode()
     assert encoded not in caplog.text
+
+
+# ----------------------------------------------------------------- 75: redaction first
+
+ODD_KEY = 'odd"key\\with-quote-1234'
+
+
+def _server_with_key(key: str):
+    config = dataclasses.replace(make_config(), api_key=Secret(key))
+    return create_server(config, TestRailClient(config, sleep=_no_sleep))
+
+
+def test_a_key_with_json_special_characters_never_reaches_the_assistant(mock_api):
+    mock_api.get(API + "get_project/1").mock(
+        return_value=httpx.Response(200, json={"id": 1, "name": f"echo {ODD_KEY} echo"})
+    )
+    text = text_of(
+        asyncio.run(_server_with_key(ODD_KEY).call_tool("get_project", {"project_id": 1}))
+    )
+    assert json.dumps(ODD_KEY)[1:-1] not in text and ODD_KEY not in text
+    assert REDACTED in text
+
+
+def test_cut_error_text_never_carries_part_of_the_key(mock_api):
+    # The key straddles TestRail's error-text limit: cutting first would leave its start.
+    error = "x" * (MAX_ERROR_MESSAGE_CHARS - 10) + FAKE_KEY
+    mock_api.get(API + "get_project/1").mock(
+        return_value=httpx.Response(400, json={"error": error})
+    )
+    message = error_of(create_server(make_config(), TestRailClient(make_config(), sleep=_no_sleep)),
+                       "get_project", {"project_id": 1})  # fmt: skip
+    assert FAKE_KEY[:8] not in message and REDACTED in message
+
+
+def test_cut_network_error_never_carries_part_of_the_key():
+    detail = "y" * 290 + FAKE_KEY
+    message = describe_network_error("get_case", httpx.ConnectError(detail), [FAKE_KEY])
+    assert FAKE_KEY[:8] not in message and REDACTED in message
+
+
+def test_the_client_hands_out_responses_without_the_key(client, mock_api):
+    mock_api.get(API + "get_project/1").mock(
+        return_value=httpx.Response(200, json={"id": 1, "notes": [f"see {FAKE_KEY}"]})
+    )
+    data = run(client.get("get_project", 1))
+    assert FAKE_KEY not in json.dumps(data) and REDACTED in data["notes"][0]
+
+
+def test_a_cut_comment_never_carries_part_of_the_key(mock_api):
+    # The default comment cut (2000 characters) falls inside the key.
+    comment = "c" * 1_990 + FAKE_KEY + "d" * 100
+    mock_api.get(API + "get_statuses").mock(return_value=httpx.Response(200, json=[]))
+    mock_api.get(url__startswith=API + "get_results/7").mock(
+        return_value=httpx.Response(200, json={"offset": 0, "limit": 250, "size": 1,
+                                               "_links": {"next": None},
+                                               "results": [{"id": 1, "test_id": 7,
+                                                            "comment": comment}]})
+    )  # fmt: skip
+    server = create_server(make_config(), TestRailClient(make_config(), sleep=_no_sleep))
+    text = text_of(asyncio.run(server.call_tool("get_results", {"test_id": 7})))
+    assert "truncated" in text and FAKE_KEY[:8] not in text
+
+
+def test_parsed_data_is_cleaned_everywhere():
+    data = {"a": [{"b": f"x{FAKE_KEY}"}], FAKE_KEY: 1, "deep": [[[f"{FAKE_KEY}"]]]}
+    cleaned = redact_data(data, [FAKE_KEY])
+    assert FAKE_KEY not in to_json_text(cleaned)
+
+
+def test_secret_forms_include_json_escaped_forms():
+    config = dataclasses.replace(make_config(), api_key=Secret(ODD_KEY))
+    assert json.dumps(ODD_KEY)[1:-1] in secret_forms(config)
+
+
+def test_long_case_text_with_the_key_is_cleaned_before_any_cut(mock_api):
+    case = {"id": 5, "title": "t", "custom_preconds": "z" * 39_990 + FAKE_KEY}
+    mock_api.get(API + "get_case/5").mock(return_value=httpx.Response(200, json=case))
+    text = text_of(asyncio.run(
+        create_server(make_config(), TestRailClient(make_config(), sleep=_no_sleep)).call_tool(
+            "get_case", {"case_id": 5})))  # fmt: skip
+    assert FAKE_KEY[:8] not in text
+
+
+# ----------------------------------------------------------------- 74, 79: timeouts, byte cap
+
+
+def test_a_refused_connection_did_not_create_anything(client, mock_api):
+    mock_api.post(url__startswith=API + "add_result/").mock(
+        side_effect=httpx.ConnectError("refused")
+    )
+    with pytest.raises(TestRailError) as exc:
+        run(client.post("add_result", 1, body={"status_id": 1}))
+    assert "may still have" not in str(exc.value)
+
+
+def test_get_all_stops_at_the_total_byte_cap(mock_api):
+    page = {"offset": 0, "limit": 2, "size": 2, "_links": {"next": "/next"},
+            "cases": [{"id": 1, "title": "x" * 500}, {"id": 2, "title": "y" * 500}]}  # fmt: skip
+    route = mock_api.get(url__startswith=API + "get_cases/1").mock(
+        return_value=httpx.Response(200, json=page)
+    )
+    client = TestRailClient(make_config(), sleep=_no_sleep, max_total_bytes=2_500)
+    try:
+        items, truncated = run(client.get_all("get_cases", 1, key="cases", max_items=1_000))
+    finally:
+        run(client.aclose())
+    assert truncated is True and route.call_count == 3 and len(items) == 6

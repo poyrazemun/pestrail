@@ -156,7 +156,7 @@ def test_s4_file_that_grew_past_limit_is_not_uploaded(mock_api, tmp_path, monkey
     )
     c = TestRailClient(make_config(), sleep=_no_sleep)
     with pytest.raises(TestRailError, match="limit"):
-        run(c.upload("add_attachment_to_run", 1, file_path=f))
+        run(c.upload("add_attachment_to_run", 1, file_path=f, reader=read_upload))
     assert route.call_count == 0
 
 

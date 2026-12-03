@@ -6,7 +6,7 @@ All settings are environment variables, normally set in your MCP client's `env` 
 
 | Variable | Required | Description |
 |---|---|---|
-| `TESTRAIL_URL` | yes | Instance URL, e.g. `https://your-company.testrail.io`. A trailing `/` or a pasted `/index.php?/api/v2` is stripped. Must not contain credentials. Must be `https://` (`http://` only for `localhost` or with `TESTRAIL_ALLOW_HTTP`). |
+| `TESTRAIL_URL` | yes | Instance URL, e.g. `https://your-company.testrail.io`. A trailing `/` or a pasted `/index.php?/api/v2` is stripped. Must not contain credentials, `?` or `#`. Must be `https://` (`http://` only for `localhost` or with `TESTRAIL_ALLOW_HTTP`). |
 | `TESTRAIL_USERNAME` | yes | Email of the TestRail user pestrail acts as. |
 | `TESTRAIL_API_KEY` | yes | API key from **My Settings > API Keys**. Only ever sent via HTTP Basic auth. pestrail never logs, prints, returns or puts it in URLs. |
 | `TESTRAIL_READ_ONLY` | no | `true` registers only the read tools. **Default `true`** (unset or empty = read-only); set `false` to enable the write tools. |
@@ -22,7 +22,7 @@ All settings are environment variables, normally set in your MCP client's `env` 
 | `TESTRAIL_ALLOW_CASE_CREATION` | no | `true` adds the `add_case` / `add_cases` tools (create **new** test cases, at most 5 per call) in write mode. Default `false`. Requires `TESTRAIL_ALLOWED_PROJECT_IDS` and can't be combined with `TESTRAIL_ALLOWED_RUN_IDS` (pestrail won't start otherwise). Existing cases are never changed, moved or deleted. |
 | `PESTRAIL_TOOLSETS` | no | Tool groups to offer besides the core tools (projects, suites, sections, cases, runs, plans, tests, results, statuses), comma-separated: `attachments`, `history`, `fields` (case/result fields, priorities, case types, templates, configs), `milestones`, `users`. `core` = core tools only. Default: all. Every tool description is sent in every conversation: `core` saves about 29% (read-only) to 36% (write mode). Hiding a group never changes what the other tools may do. |
 | `PESTRAIL_LOG_LEVEL` | no | `DEBUG`, `INFO`, `WARNING` (default) or `ERROR`. Logs go to stderr only. |
-| `PESTRAIL_ENV_FILE` | no | Path to a `.env` file to load, or `none` to disable `.env` loading. |
+| `PESTRAIL_ENV_FILE` | no | Full (absolute) path to a `.env` file to load, or `none` to disable `.env` loading. |
 
 If a required value is missing or invalid, pestrail exits right away with a clear message in
 your MCP client's server log.
@@ -98,13 +98,20 @@ Copy [`.env.example`](../.env.example) there and fill it in. Rules:
 
 - A `.env` in the **working directory is never loaded automatically**. Otherwise a cloned
   repository's `.env` could point pestrail at someone else's server. To use a specific file,
-  name it in `PESTRAIL_ENV_FILE`.
+  name it in `PESTRAIL_ENV_FILE` with its full path (a relative path is refused, because it
+  would depend on the folder the MCP client starts pestrail in).
 - Real environment variables always win over the file.
 - Only `TESTRAIL_*` and `PESTRAIL_*` keys are read. Anything else (`HTTPS_PROXY`, `PATH`...)
   is ignored.
-- If the API key comes from the real environment, the file may not set `TESTRAIL_URL`,
-  `TESTRAIL_CA_BUNDLE` or `TESTRAIL_ALLOW_HTTP`, so a file can never decide where your key
-  is sent.
+- If the API key comes from the real environment, the file may not set:
+  - `TESTRAIL_URL`, `TESTRAIL_CA_BUNDLE` or `TESTRAIL_ALLOW_HTTP`, so a file can never decide
+    where your key is sent;
+  - `TESTRAIL_READ_ONLY`, `TESTRAIL_ATTACHMENT_ROOTS`, `TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH` or
+    `TESTRAIL_ALLOW_CASE_CREATION`, so a file can never turn on writes, case creation or
+    uploads from other folders.
+
+  pestrail refuses to start in that case. Set these where the key is, or put the key in the
+  file too.
 - `PESTRAIL_ENV_FILE=none` in the MCP client's `env` block disables `.env` loading. Setting
   it inside a `.env` file has no effect.
 

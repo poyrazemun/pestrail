@@ -23,8 +23,8 @@ PREFIXES: dict[str, str] = {
 #: value well inside int64 and Python's int-from-string limits. [0-9], not \d: \d also
 #: matches Unicode digits such as U+00B2 (superscript two), which int() rejects.
 MAX_ID_DIGITS = 18
-_ID_RE = re.compile(r"^\s*([A-Za-z]?)\s*([0-9]{1,18})\s*$")
-_INT_RE = re.compile(r"[0-9]{1,18}")
+_ID_RE = re.compile(rf"^\s*([A-Za-z]?)\s*([0-9]{{1,{MAX_ID_DIGITS}}})\s*$")
+_INT_RE = re.compile(rf"[0-9]{{1,{MAX_ID_DIGITS}}}")
 UNTESTED_STATUS_ID = 3
 
 
