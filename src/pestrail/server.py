@@ -1,5 +1,6 @@
 """MCP server app: builds an MCPServer and registers TestRail tools."""
 
+import asyncio
 import functools
 import inspect
 import logging
@@ -13,8 +14,8 @@ from mcp.types import TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from . import __version__
-from .client import TestRailClient, TestRailError
-from .config import REDACTED, Config, secret_forms
+from .client import TestRailClient, TestRailError, redact_text
+from .config import Config, secret_forms
 from .schema import slim_schema
 from .serialize import to_json_text
 from .shaping import bound_output
@@ -134,15 +135,24 @@ class Registry:
         Defense in depth: a server or proxy that echoes the Authorization header back in an
         error message must not hand the key to the assistant.
         """
-        for secret in self._secrets:
-            text = text.replace(secret, REDACTED)
-        return text
+        return redact_text(text, self._secrets)
+
+    def finish(self, result: Any) -> str:
+        """A tool's result as the text the model gets: within the output budget (see
+        shaping.bound_output), compact JSON with one list item per line (the SDK would
+        pretty-print with indent=2), and without the API key."""
+        result = bound_output(result, self.config.max_output_chars)
+        return self.redact(to_json_text(result))
 
     def _register(self, fn: ToolFn, annotations: ToolAnnotations) -> ToolFn:
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
                 result = await fn(*args, **kwargs)
+                # Bounding and serializing a large result is CPU work: a worker thread
+                # keeps other tool calls responsive. Inside the try, so even a failure
+                # there reaches the model as a redacted message.
+                text = await asyncio.to_thread(self.finish, result)
             except TestRailError as exc:
                 # Anticipated failure: give the model a clear message, no stack trace.
                 raise ToolError(self.redact(str(exc))) from None
@@ -150,11 +160,8 @@ class Registry:
                 # Unexpected: still never let a message carry the key (the SDK would show
                 # and log str(exc) as it is).
                 raise ToolError(self.redact(f"{type(exc).__name__}: {exc}")) from None
-            # Every tool's result stays within the output budget (see shaping.bound_output).
-            result = bound_output(result, self.config.max_output_chars)
-            # A ready-made content block is passed through by the SDK unchanged. The SDK
-            # would pretty-print (indent=2); we emit compact JSON, one list item per line.
-            return TextContent(type="text", text=self.redact(to_json_text(result)))
+            # A ready-made content block is passed through by the SDK unchanged.
+            return TextContent(type="text", text=text)
 
         group = group_of(fn.__name__)
         if group is not None and group not in self.config.toolsets:
@@ -195,7 +202,11 @@ class Registry:
             statuses = await self.client.get_statuses()
         except TestRailError:
             return {}
-        return {int(s["id"]): str(s.get("label") or s.get("name")) for s in statuses if "id" in s}
+        return {
+            int(s["id"]): str(s.get("label") or s.get("name") or s["id"])
+            for s in statuses
+            if "id" in s
+        }
 
 
 def _hidden_note(config: Config) -> str:

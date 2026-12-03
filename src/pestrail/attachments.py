@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Sequence
 from pathlib import Path
 
-from .client import MAX_UPLOAD_BYTES, TestRailError
+from .client import MAX_UPLOAD_BYTES, TestRailError, read_limited
 
 #: TestRail's documented maximum attachment size (single source: client.MAX_UPLOAD_BYTES).
 MAX_ATTACHMENT_BYTES = MAX_UPLOAD_BYTES
@@ -34,7 +35,7 @@ def validate_attachment_path(
     * If ``roots`` is empty, uploads are refused unless ``allow_any_path`` is set (explicit
       opt-in to uploading any readable file).
     """
-    if not raw_path or not str(raw_path).strip():
+    if not raw_path or not raw_path.strip():
         raise AttachmentError("A file path is required.")
     if "\x00" in raw_path:
         raise AttachmentError("Invalid file path.")
@@ -44,7 +45,7 @@ def validate_attachment_path(
             "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH=true to allow any readable file)."
         )
 
-    candidate = Path(str(raw_path).strip().strip('"')).expanduser()
+    candidate = Path(raw_path.strip().strip('"')).expanduser()
     if not candidate.is_absolute():
         candidate = _resolve_relative(candidate, raw_path, roots)
 
@@ -76,6 +77,39 @@ def validate_attachment_path(
             f"TestRail's limit is {max_bytes // 1024 // 1024} MB."
         )
     return resolved
+
+
+def read_attachment(path: Path, roots: Sequence[Path], limit: int) -> bytes:
+    """Read a validated file for upload, closing the gap between the check and the read.
+
+    validate_attachment_path checked the file by name, and something could replace it (or
+    a folder on its way) with a link to another file before it is read. So the file is
+    opened first, then its name is resolved and checked against the roots again, and the
+    opened file must be that very file (same device and file ID). Never more than
+    ``limit`` + 1 bytes are read.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOCTTY", 0)
+    # O_NONBLOCK: a pipe put in the file's place must not hang the read (no effect on
+    # regular files, which is all that is accepted below).
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise AttachmentError(f"Cannot open file {path.name}: {type(exc).__name__}") from exc
+    changed = f"File {path.name} changed while it was being read."
+    with os.fdopen(fd, "rb") as fh:
+        opened = os.fstat(fh.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise AttachmentError(f"Not a regular file: {path.name}")
+        try:
+            current = path.resolve(strict=True)
+            named = current.stat()
+        except (OSError, RuntimeError) as exc:
+            raise AttachmentError(changed) from exc
+        outside = roots and not any(_is_within(current, root) for root in roots)
+        if outside or (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+            raise AttachmentError(changed)
+        return read_limited(fh, limit, path.name)
 
 
 def _resolve_relative(candidate: Path, raw_path: str, roots: Sequence[Path]) -> Path:

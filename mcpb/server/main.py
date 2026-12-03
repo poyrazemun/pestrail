@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 
 ROOTS_FLAG = "--attachment-roots"
 PLACEHOLDER = "${"
@@ -105,20 +105,21 @@ def prepare_environment(argv: list[str], env: MutableMapping[str, str]) -> str |
     return None
 
 
-def setup_problem(env: MutableMapping[str, str]) -> str | None:
+def setup_problem(env: Mapping[str, str]) -> str | None:
     """A settings combination pestrail would refuse, explained in the form's terms."""
     write_mode = env.get("TESTRAIL_READ_ONLY", "true").strip().lower() in _OFF
     if write_mode and not env.get("TESTRAIL_ATTACHMENT_ROOTS"):
         return NO_FOLDERS_MESSAGE
     creating = env.get("TESTRAIL_ALLOW_CASE_CREATION", "").strip().lower() in _ON
-    if write_mode and creating and not env.get("TESTRAIL_ALLOWED_PROJECT_IDS"):
-        return NO_PROJECTS_FOR_CASES_MESSAGE
-    if write_mode and creating and env.get("TESTRAIL_ALLOWED_RUN_IDS"):
-        return RUNS_WITH_CASES_MESSAGE
+    if write_mode and creating:
+        if not env.get("TESTRAIL_ALLOWED_PROJECT_IDS"):
+            return NO_PROJECTS_FOR_CASES_MESSAGE
+        if env.get("TESTRAIL_ALLOWED_RUN_IDS"):
+            return RUNS_WITH_CASES_MESSAGE
     return invalid_setting(env)
 
 
-def invalid_setting(env: MutableMapping[str, str]) -> str | None:
+def invalid_setting(env: Mapping[str, str]) -> str | None:
     """Check the free-text settings with pestrail's own rules, naming the form field."""
     from pestrail.config import ConfigError, parse_allowed_ids, parse_toolsets
 

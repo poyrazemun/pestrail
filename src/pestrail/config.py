@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hmac
 import ipaddress
+import json
 import math
 import os
 import ssl
@@ -32,6 +33,14 @@ ENV_FILE_PREFIXES = ("TESTRAIL_", "PESTRAIL_")
 #: Settings that decide *where* credentials are sent. If the API key comes from the real
 #: environment, these must come from there too, never from a .env file.
 DESTINATION_KEYS = ("TESTRAIL_URL", "TESTRAIL_CA_BUNDLE", "TESTRAIL_ALLOW_HTTP")
+#: Settings that switch safety features off or widen what may be written or uploaded. Same
+#: rule: with the API key in the real environment, a .env file may not set them.
+SAFETY_KEYS = (
+    "TESTRAIL_READ_ONLY",
+    "TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH",
+    "TESTRAIL_ATTACHMENT_ROOTS",
+    "TESTRAIL_ALLOW_CASE_CREATION",
+)
 
 
 class ConfigError(Exception):
@@ -100,12 +109,15 @@ MIN_REDACT_CHARS = 6
 
 
 def secret_forms(config: Config) -> tuple[str, ...]:
-    """Every form the API key travels in: as is, URL-encoded, and as the Basic-auth value."""
+    """Every form the API key travels in: as is, URL-encoded, as the Basic-auth value, and
+    JSON-escaped (a key with '"', '\\' or non-ASCII characters looks different inside JSON
+    text, which is what tool results are)."""
     key = config.api_key.get()
     if not key:
         return ()
     basic = base64.b64encode(f"{config.username}:{key}".encode()).decode("ascii")
-    forms = {key, quote(key, safe=""), basic}
+    escaped = {json.dumps(key)[1:-1], json.dumps(key, ensure_ascii=False)[1:-1]}
+    forms = {key, quote(key, safe=""), basic, *escaped}
     usable = (form for form in forms if len(form) >= MIN_REDACT_CHARS)
     return tuple(sorted(usable, key=len, reverse=True))  # longest first
 
@@ -141,7 +153,9 @@ def normalize_url(raw: str, *, allow_http: bool = False) -> str:
             "TESTRAIL_URL must not contain credentials. "
             "Use TESTRAIL_USERNAME and TESTRAIL_API_KEY instead."
         )
-    if parts.query or parts.fragment:
+    # Checked on the text: urlsplit reports a bare trailing '?' or '#' as an empty query or
+    # fragment, which would then end up inside every API request path.
+    if "?" in url or "#" in url:
         raise ConfigError(
             "TESTRAIL_URL must be the base address of your instance, without '?' or '#'."
         )
@@ -290,7 +304,8 @@ def env_file_location(
     """Which .env file to load, as (path or None, explicitly_requested).
 
     * PESTRAIL_ENV_FILE=none (or the null device): no file.
-    * PESTRAIL_ENV_FILE=<path>: that file (explicit opt-in, relative paths use the cwd).
+    * PESTRAIL_ENV_FILE=<absolute path>: that file (explicit opt-in). A relative path is
+      refused: it would depend on the folder the MCP client starts pestrail in.
     * Otherwise: the per-user file in user_config_dir(). A .env in the working directory
       is never loaded implicitly, because MCP clients may start pestrail inside a cloned
       repository whose .env could point it at someone else's server.
@@ -300,7 +315,12 @@ def env_file_location(
     if explicit.lower() == "none" or explicit == os.devnull:
         return None, True
     if explicit:
-        return Path(explicit).expanduser(), True
+        path = Path(explicit.strip('"')).expanduser()
+        if not path.is_absolute():
+            raise ConfigError(
+                f"PESTRAIL_ENV_FILE must be a full (absolute) path, got {explicit[:200]!r}."
+            )
+        return path, True
     return user_config_dir(environ, os_name=os_name) / ".env", False
 
 
@@ -314,18 +334,24 @@ def apply_env_file(
     * If TESTRAIL_API_KEY is already in the real environment, the .env file may not
       supply TESTRAIL_URL / TESTRAIL_CA_BUNDLE / TESTRAIL_ALLOW_HTTP. Otherwise a .env file
       in a cloned repository could redirect your key to a server of its choosing.
+    * In that case it may not supply the safety settings (SAFETY_KEYS) either, so it can't
+      turn on writes, case creation or uploads from other folders behind your back.
 
     Returns (applied_keys, ignored_keys). Raises ConfigError on an unsafe mix.
     """
     key_in_env = bool((environ.get("TESTRAIL_API_KEY") or "").strip())
-    if key_in_env:
-        unsafe = sorted(k for k in DESTINATION_KEYS if values.get(k) and k not in environ)
+    rules = (
+        (DESTINATION_KEYS, "that would let a .env file decide where your API key is sent. Set "
+         "these in the same place as the key"),
+        (SAFETY_KEYS, "safety settings must be set where the key is"),
+    )  # fmt: skip
+    for keys, reason in rules if key_in_env else ():
+        unsafe = sorted(k for k in keys if values.get(k) and k not in environ)
         if unsafe:
             raise ConfigError(
-                "Refusing to read " + ", ".join(unsafe) + " from a .env file while "
-                "TESTRAIL_API_KEY comes from the environment: that would let a .env file "
-                "decide where your API key is sent. Set these in the same place as the key "
-                "(e.g. your MCP client config), or put the key in the .env file too."
+                f"Refusing to read {', '.join(unsafe)} from a .env file while "
+                f"TESTRAIL_API_KEY comes from the environment: {reason} (e.g. your MCP client "
+                "config), or put the key in the .env file too."
             )
     applied: list[str] = []
     ignored: list[str] = []
@@ -403,7 +429,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         allowed_project_ids=allowed_project_ids,
         allowed_run_ids=allowed_run_ids,
         allow_case_creation=allow_case_creation and not read_only,
-        timeout=parse_timeout(env.get("TESTRAIL_TIMEOUT"), max_value=MAX_TIMEOUT),
+        timeout=parse_timeout(env.get("TESTRAIL_TIMEOUT")),
         ca_bundle=parse_ca_bundle(env.get("TESTRAIL_CA_BUNDLE")),
         max_output_chars=parse_max_output_chars(env.get("PESTRAIL_MAX_OUTPUT_CHARS")),
         toolsets=parse_toolsets(env.get("PESTRAIL_TOOLSETS")),

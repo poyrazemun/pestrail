@@ -141,7 +141,6 @@ def pick(
     fields: Iterable[str],
     *,
     include_custom: bool = False,
-    drop_empty_custom: bool = True,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key in fields:
@@ -149,9 +148,7 @@ def pick(
             value = obj[key]
             out[key] = iso(value) if key in TIMESTAMP_FIELDS else value
     if include_custom:
-        for key, value in obj.items():
-            if key.startswith("custom_") and not (drop_empty_custom and value in (None, "", [])):
-                out[key] = value
+        out.update((key, value) for key, value in obj.items() if key.startswith("custom_"))
     return out
 
 
@@ -196,11 +193,11 @@ def history_entry(fmt: CommentFormat = "markdown") -> Callable[[Mapping[str, Any
             picked = pick(change, CHANGE_FIELDS)
             if fmt == "markdown":
                 picked = {k: clean_text(v) for k, v in picked.items()}
-            changes.append({k: v for k, v in picked.items() if not _is_empty(v)})
+            changes.append(_drop_empty(picked))
         out["changes"] = changes
         comments = entry.get("comments")
         out["comments"] = clean_custom(comments) if fmt == "markdown" else comments
-        return {k: v for k, v in out.items() if not _is_empty(v)}
+        return _drop_empty(out)
 
     return shape
 
@@ -210,7 +207,7 @@ def detail(obj: Mapping[str, Any], *, fmt: CommentFormat = "markdown") -> dict[s
     out = full(obj)
     if fmt == "markdown":
         out = {k: clean_custom(v) if k.startswith("custom_") else v for k, v in out.items()}
-    return {k: v for k, v in out.items() if not _is_empty(v)}
+    return _drop_empty(out)
 
 
 #: Text fields are never cut below this many characters by fit_object.
@@ -276,6 +273,9 @@ def fit_object(obj: dict[str, Any], budget: int) -> tuple[dict[str, Any], bool]:
 
 #: Characters kept free for the note bound_output adds.
 _BOUND_NOTE_RESERVE = 400
+#: Most lists bound_output shortens one by one before it keeps only the top-level values
+#: (each round reads the whole result, so many small lists must not mean endless rounds).
+MAX_CUT_ROUNDS = 25
 
 
 def bound_output(result: Any, budget: int) -> Any:
@@ -284,8 +284,16 @@ def bound_output(result: Any, budget: int) -> Any:
     List tools page and single objects cut long texts before this, so normally nothing
     happens here. If a result is still too large (e.g. an object with thousands of nested
     entries), long texts are cut first (fit_object), then the largest lists are shortened
-    from the end, and a note says what was left out.
+    from the end, and a note says what was left out. Data nested too deeply to walk keeps
+    only its top-level values. CPU work: the server runs it in a worker thread.
     """
+    try:
+        return _bound(result, budget)
+    except RecursionError:
+        return _top_level_only(result, budget, ["nested data too deep, left out"])
+
+
+def _bound(result: Any, budget: int) -> Any:
     if len(to_json_text(result)) <= budget:
         return result
     # A deep copy: lists are shortened in place below, and a result may share data with
@@ -294,8 +302,10 @@ def bound_output(result: Any, budget: int) -> Any:
     target = budget - _BOUND_NOTE_RESERVE
     obj, _ = fit_object(obj, target)
     cuts: list[str] = []
-    while len(to_json_text(obj)) > target:
-        found = _largest_list(obj, "")
+    for _round in range(MAX_CUT_ROUNDS):
+        if len(to_json_text(obj)) <= target:
+            break
+        found = _largest_list(obj)
         if found is None or not found[1]:
             break
         path, items = found
@@ -303,9 +313,31 @@ def bound_output(result: Any, budget: int) -> Any:
         cuts.append(f"{path}: {keep} of {len(items)} items shown")
         del items[keep:]  # always shrinks: keep < len(items)
     if len(to_json_text(obj)) > target:  # structure alone too large: keep scalars only
-        obj = {k: v for k, v in obj.items() if not isinstance(v, (dict, list))}
-        obj, _ = fit_object(obj, target)
-        cuts.append("nested data left out")
+        return _top_level_only(obj, budget, [*cuts, "nested data left out"])
+    return _with_note(obj, budget, cuts)
+
+
+def _top_level_only(result: Any, budget: int, cuts: list[str]) -> dict[str, Any]:
+    """Only the top-level texts, numbers and flags of ``result`` (long texts shortened)."""
+    obj = result if isinstance(result, dict) else {}
+    target = budget - _BOUND_NOTE_RESERVE
+    kept = {k: v for k, v in obj.items() if not isinstance(v, (dict, list)) and k != "note"}
+    kept, _ = fit_object(kept, target)
+    if len(to_json_text(kept)) > target:  # thousands of fields: keep the first that fit
+        pairs = list(kept.items())
+        low, high = 0, len(pairs)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if len(to_json_text(dict(pairs[:mid]))) <= target:
+                low = mid
+            else:
+                high = mid - 1
+        kept = dict(pairs[:low])
+        cuts = [*cuts, f"{low} of {len(pairs)} fields shown"]
+    return _with_note(kept, budget, cuts)
+
+
+def _with_note(obj: dict[str, Any], budget: int, cuts: list[str]) -> dict[str, Any]:
     obj["note"] = (
         f"Output cut to stay within the output size budget ({budget} characters): "
         + "; ".join(cuts or ["long texts shortened"])
@@ -314,19 +346,41 @@ def bound_output(result: Any, budget: int) -> Any:
     return obj
 
 
-def _largest_list(value: Any, path: str) -> tuple[str, list[Any]] | None:
-    """The list (anywhere inside ``value``) whose serialized size is largest."""
+def _size(value: Any) -> int:
+    """Approximate serialized size of a scalar (enough to rank lists by size)."""
+    if isinstance(value, str):
+        return len(value) + 2
+    if value is None or isinstance(value, (bool, int, float)):
+        return len(str(value))
+    return len(to_json_text(value))
+
+
+def _largest_list(value: Any) -> tuple[str, list[Any]] | None:
+    """The list (anywhere inside ``value``) whose serialized size is largest.
+
+    One pass: each node's size is the sum of its children's, so a result with many
+    nested lists is not serialized again for every one of them.
+    """
     best: tuple[int, str, list[Any]] | None = None
-    children = value.items() if isinstance(value, dict) else enumerate(value)
-    if isinstance(value, list):
-        best = (len(to_json_text(value)), path or "items", value)
-    for key, child in children:
-        if isinstance(child, (dict, list)):
-            sub = _largest_list(child, f"{path}.{key}" if path else str(key))
-            if sub is not None:
-                size = len(to_json_text(sub[1]))
-                if best is None or size > best[0]:
-                    best = (size, sub[0], sub[1])
+
+    def walk(node: Any, path: str) -> int:
+        nonlocal best
+        if isinstance(node, dict):
+            return 2 + sum(
+                _size(str(key)) + 2 + walk(child, f"{path}.{key}" if path else str(key))
+                for key, child in node.items()
+            )
+        if isinstance(node, list):
+            size = 2 + sum(
+                1 + walk(child, f"{path}.{index}" if path else str(index))
+                for index, child in enumerate(node)
+            )
+            if best is None or size > best[0]:
+                best = (size, path or "items", node)
+            return size
+        return _size(node)
+
+    walk(value, "")
     return None if best is None else (best[1], best[2])
 
 
@@ -349,7 +403,7 @@ def shape_comment(
     value: Any,
     *,
     max_chars: int = DEFAULT_COMMENT_CHARS,
-    full: bool = False,
+    untruncated: bool = False,
     fmt: CommentFormat = "markdown",
 ) -> Any:
     """Prepare a result comment for the assistant: clean first, then truncate.
@@ -361,13 +415,16 @@ def shape_comment(
     if not isinstance(value, str):
         return value
     text = clean_text(value) if fmt == "markdown" else value
-    if full or len(text) <= max_chars:
-        return text
-    return text[:max_chars] + f"... [truncated, {len(text)} chars total]"
+    return text if untruncated else _cap_text(text, max_chars)
 
 
 def _is_empty(value: Any) -> bool:
     return value is None or (isinstance(value, (str, list, dict)) and not value)
+
+
+def _drop_empty(obj: Mapping[str, Any]) -> dict[str, Any]:
+    """Leave out empty fields (null, "", [], {}): a missing field means "empty"."""
+    return {k: v for k, v in obj.items() if not _is_empty(v)}
 
 
 def result_shape(
@@ -386,15 +443,18 @@ def result_shape(
             out.pop("comment", None)
         elif "comment" in out:
             out["comment"] = shape_comment(
-                out["comment"], max_chars=comment_max_chars, full=full_comment, fmt=comment_format
+                out["comment"],
+                max_chars=comment_max_chars,
+                untruncated=full_comment,
+                fmt=comment_format,
             )
         if comment_format == "markdown":
             for key, value in out.items():
                 if key.startswith("custom_"):
                     out[key] = clean_custom(value)
         # Empty fields (null elapsed/defects/version, no attachments, ...) are left out: they
-        # cost ~1/3 of a result's size and say nothing. A missing field means "empty".
-        return {k: v for k, v in out.items() if not _is_empty(v)}
+        # cost ~1/3 of a result's size and say nothing.
+        return _drop_empty(out)
 
     return shape
 

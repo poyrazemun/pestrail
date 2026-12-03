@@ -7,7 +7,10 @@
 | Won't start: `TESTRAIL_ALLOW_CASE_CREATION=true needs TESTRAIL_ALLOWED_PROJECT_IDS` | Name the projects where cases may be created, or turn case creation off. |
 | Won't start: `... can't be combined with TESTRAIL_ALLOWED_RUN_IDS` | Cases don't belong to runs. Use only `TESTRAIL_ALLOWED_PROJECT_IDS`, or turn case creation off. |
 | No write tools (e.g. after updating to 1.2.0) | pestrail is read-only unless `TESTRAIL_READ_ONLY=false` is set. Before 1.2.0, leaving it unset meant write mode. |
-| Won't start: `... must be a full (absolute) path` | Write each `TESTRAIL_ATTACHMENT_ROOTS` folder as a full path, e.g. `C:\Users\you\test-artifacts`. |
+| Won't start: `... must be a full (absolute) path` | Write each `TESTRAIL_ATTACHMENT_ROOTS` folder, and `PESTRAIL_ENV_FILE`, as a full path, e.g. `C:\Users\you\test-artifacts`. |
+| Won't start: `Refusing to read ... from a .env file while TESTRAIL_API_KEY comes from the environment` | Your API key is in the MCP client config, but a `.env` file sets where it goes or a safety setting (e.g. `TESTRAIL_READ_ONLY`). Move those settings next to the key, or put the key in the `.env` file too (see [configuration](configuration.md#env-files)). |
+| `... too large to show in full` when creating cases | The preview of all cases wouldn't fit one tool response, so they can't be reviewed. Send fewer cases per call or shorten their texts. |
+| `... may still have received and saved it` | TestRail didn't answer in time after the request was sent. Check (e.g. `get_cases`, `get_results`) whether it was saved before sending it again. |
 | `File ... is outside the allowed attachment directories` | The file isn't inside a `TESTRAIL_ATTACHMENT_ROOTS` folder. Network paths (`\\server\share`) need a root on that same share. |
 | Won't start: `... entry does not exist` | A path in `TESTRAIL_ATTACHMENT_ROOTS` doesn't exist. Placeholder paths copied from `.env.example` cause this too. |
 | `401 Authentication failed` | Wrong email or API key, or the API isn't enabled (**Administration > Site Settings > API**). |

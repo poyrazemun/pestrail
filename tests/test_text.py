@@ -169,7 +169,7 @@ def test_comment_is_cleaned_before_truncating():
 
 def test_full_comment_and_raw_format():
     html = styled("x" * 3000)
-    assert shape_comment(html, max_chars=100, full=True) == "x" * 3000
+    assert shape_comment(html, max_chars=100, untruncated=True) == "x" * 3000
     raw = shape_comment(html, max_chars=1000, fmt="raw")
     assert raw == html[:1000] + f"... [truncated, {len(html)} chars total]"
 

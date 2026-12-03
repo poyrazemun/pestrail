@@ -16,6 +16,7 @@ import httpx
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from pestrail import case_tools
 from pestrail.case_tools import MAX_CASES_PER_CALL, NewCase, build_case_body
 from pestrail.client import TestRailClient, TestRailError
 from pestrail.config import ConfigError, load_config
@@ -68,8 +69,16 @@ def paged(key: str, items: list[Any]) -> dict[str, Any]:
 
 @pytest.fixture
 def api(mock_api):
+    return fake_case_api(mock_api)
+
+
+def fake_case_api(mock_api):
+    """A TestRail with one project, suite and section, ready for case creation."""
     mock_api.get(url__startswith=API + f"get_sections/{PROJECT}").mock(
         return_value=httpx.Response(200, json=paged("sections", SECTIONS))
+    )
+    mock_api.get(API + f"get_suite/{SUITE}").mock(
+        return_value=httpx.Response(200, json={"id": SUITE, "project_id": PROJECT})
     )
     mock_api.get(API + "get_case_fields").mock(return_value=httpx.Response(200, json=FIELDS))
     mock_api.get(API + f"get_templates/{PROJECT}").mock(
@@ -181,7 +190,8 @@ def test_dry_run_shows_the_exact_request_and_sends_nothing(api):
     assert out["dry_run"] is True and out["count"] == 1
     assert out["requests"] == [{
         "http": "POST", "endpoint": f"add_case/{SECTION}",
-        "body": {"title": "Login with valid password", "type_id": 7, "priority_id": 4,
+        "body": {"title": "Login with valid password", "template_id": 1, "type_id": 7,
+                 "priority_id": 4,
                  "estimate": "2m", "refs": "QA-1", "custom_preconds": "A user exists",
                  "custom_steps": "1. Open login\n2. Sign in",
                  "custom_expected": "The dashboard opens", "custom_automated": True},
@@ -372,6 +382,190 @@ def test_first_failure_is_a_plain_error(api):
 def test_dry_run_for_several_cases(api):
     cases = [{"title": "A"}, {"title": "B", "priority": "Medium"}]
     out = call(build(), "add_cases", {**BASE, "cases": cases, "dry_run": True})
-    assert [r["body"] for r in out["requests"]] == [{"title": "A"},
-                                                     {"title": "B", "priority_id": 2}]  # fmt: skip
+    assert [r["body"] for r in out["requests"]] == [
+        {"title": "A", "template_id": 1},
+        {"title": "B", "template_id": 1, "priority_id": 2},
+    ]
     assert posts(api) == []
+
+
+# ----------------------------------------------------------------- 69: complete previews
+
+
+def _long_cases(count: int, chars: int) -> list[dict[str, Any]]:
+    return [{"title": f"Case {i}", "preconditions": "p" * chars} for i in range(count)]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_cases_that_do_not_fit_the_budget_are_refused_whole(api, dry_run):
+    server = build(max_output_chars=5_000)
+    message = error_of(
+        server, "add_cases", {**BASE, "cases": _long_cases(5, 1_500), "dry_run": dry_run}
+    )
+    assert "too large to show in full" in message and "nothing was sent" in message
+    assert posts(api) == []
+
+
+def test_a_preview_that_fits_is_shown_complete(api):
+    out = call(
+        build(max_output_chars=20_000),
+        "add_cases",
+        {**BASE, "cases": _long_cases(5, 1_500), "dry_run": True},
+    )
+    assert out["count"] == 5 and len(out["requests"]) == 5
+    assert all(r["body"]["custom_preconds"] == "p" * 1_500 for r in out["requests"])
+    assert "nothing was sent" in out["note"]
+
+
+def test_hard_caps_per_case_and_per_call(api, monkeypatch):
+    monkeypatch.setattr(case_tools, "MAX_CASE_CHARS", 1_000)
+    message = error_of(build(), "add_case", {**BASE, "title": "t", "preconditions": "p" * 2_000})
+    assert "is too large" in message
+    monkeypatch.setattr(case_tools, "MAX_CASE_CHARS", 50_000)
+    monkeypatch.setattr(case_tools, "MAX_CALL_CHARS", 3_000)
+    message = error_of(build(), "add_cases", {**BASE, "cases": _long_cases(3, 1_500)})
+    assert "too large together" in message
+    assert posts(api) == []
+
+
+def test_deeply_nested_field_values_are_refused():
+    case = NewCase(title="t", custom_fields={"custom_automated": [[[[1]]]]})
+    with pytest.raises(TestRailError, match="nested too deeply"):
+        _body(case)
+
+
+# ----------------------------------------------------------------- 70: suite -> project
+
+
+def test_section_in_a_suite_of_another_project_is_refused(api):
+    api.get(API + f"get_suite/{SUITE}").mock(
+        return_value=httpx.Response(200, json={"id": SUITE, "project_id": 99})
+    )
+    for dry_run in (True, False):
+        message = error_of(build(), "add_case", {**BASE, "title": "t", "dry_run": dry_run})
+        assert "not part of project 1" in message
+    assert posts(api) == []
+
+
+def test_section_without_a_known_suite_is_refused(api):
+    api.get(url__startswith=API + f"get_sections/{PROJECT}").mock(
+        return_value=httpx.Response(200, json=[{"id": SECTION, "name": "Login"}])
+    )
+    message = error_of(build(), "add_case", {**BASE, "title": "t"})
+    assert "Could not confirm which suite" in message and posts(api) == []
+
+
+def test_section_in_another_suite_than_requested_is_refused(api):
+    message = error_of(build(), "add_case", {**BASE, "suite_id": 4, "title": "t"})
+    assert "Could not confirm which suite" in message and posts(api) == []
+
+
+# ----------------------------------------------------------------- 71: Steps via custom_fields
+
+STEPS = "custom_steps_separated"
+
+
+def _body(case: NewCase, fields: list[dict[str, Any]] | None = None, **kw: Any) -> dict[str, Any]:
+    return build_case_body(
+        case,
+        project_id=PROJECT,
+        fields=fields if fields is not None else FIELDS,
+        templates=kw.get("templates", TEMPLATES),
+        case_types=CASE_TYPES,
+        priorities=kw.get("priorities", PRIORITIES),
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ([{"content": "s"}] * 101, "At most 100 steps"),
+        ([{"content": "s", "shared_step_id": 7}], "nothing else"),
+        ([{"content": 5}], "nothing else"),
+        ([{"expected": "only"}], "nothing else"),
+        ("plain text", "must be a list of steps"),
+        ([], "must be a list of steps"),
+    ],
+)
+def test_steps_fields_in_custom_fields_follow_the_step_rules(value, message):
+    with pytest.raises(TestRailError, match=message):
+        _body(NewCase(title="t", template=2, custom_fields={STEPS: value}))
+
+
+def test_valid_steps_in_custom_fields_are_sent_as_steps():
+    body = _body(NewCase(title="t", template=2, custom_fields={STEPS: [{"content": "a"}]}))
+    assert body[STEPS] == [{"content": "a"}]
+
+
+# ----------------------------------------------------------------- 72: IDs and names
+
+
+@pytest.mark.parametrize("name", ["template", "case_type", "priority"])
+def test_booleans_are_not_ids(api, name):
+    with pytest.raises(ToolError):
+        asyncio.run(build().call_tool("add_case", {**BASE, "title": "t", name: True}))
+    assert posts(api) == []
+
+
+def test_an_id_wins_over_a_name_made_of_digits():
+    templates = [{"id": 2, "name": "1", "is_default": True}, {"id": 1, "name": "Text"}]
+    fields = [field("custom_preconds", 3, templates=[1, 2])]
+    assert _body(NewCase(title="t", template="1"), fields, templates=templates)["template_id"] == 1
+    assert _body(NewCase(title="t", template=1), fields, templates=templates)["template_id"] == 1
+
+
+def test_unicode_digits_are_not_ids():
+    with pytest.raises(TestRailError, match="Unknown template"):
+        _body(NewCase(title="t", template="\uff12"))  # full-width 2
+
+
+def test_a_name_shared_by_several_items_is_refused():
+    priorities = [{"id": 2, "name": "High"}, {"id": 5, "name": "high"}]
+    with pytest.raises(TestRailError, match=r"used by several entries \(IDs 2, 5\)"):
+        _body(NewCase(title="t", priority="High"), priorities=priorities)
+    assert _body(NewCase(title="t", priority=5), priorities=priorities)["priority_id"] == 5
+
+
+# ----------------------------------------------------------------- 73: template always sent
+
+
+def test_the_checked_template_is_always_sent():
+    assert _body(NewCase(title="t"))["template_id"] == 1  # the project's default
+
+
+def test_no_clear_default_template_is_refused():
+    no_default = [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]
+    with pytest.raises(TestRailError, match="default template"):
+        _body(NewCase(title="t"), templates=no_default)
+    with pytest.raises(TestRailError, match="default template"):
+        _body(NewCase(title="t"), templates=[{**t, "is_default": True} for t in TEMPLATES])
+
+
+def test_a_field_limited_to_no_template_applies_to_none():
+    nowhere = {**field("custom_automated", 5, projects=[PROJECT]), "include_all": False,
+               "template_ids": []}  # fmt: skip
+    with pytest.raises(TestRailError, match="Unknown or unused"):
+        _body(NewCase(title="t", custom_fields={"custom_automated": True}), [nowhere])
+
+
+# ----------------------------------------------------------------- 74: timeouts, duplicates
+
+
+def test_a_timed_out_creation_may_have_happened(api):
+    api.post(url__startswith=API + "add_case/").mock(side_effect=httpx.ReadTimeout("slow"))
+    message = error_of(build(), "add_case", {**BASE, "title": "Brand new"})
+    assert "timed out" in message and "may still have received and saved it" in message
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["\uff25xisting login case", "Existing\u200b login case", "Existing login\u2060 CASE"],
+)
+def test_lookalike_titles_count_as_duplicates(api, title):
+    message = error_of(build(), "add_case", {**BASE, "title": title})
+    assert "already has a case titled" in message and posts(api) == []
+
+
+def test_an_invisible_title_is_refused():
+    with pytest.raises(TestRailError, match="needs a title"):
+        _body(NewCase(title="\u200b\u200d"))

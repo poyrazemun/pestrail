@@ -4,8 +4,8 @@
 
 The zip holds one folder named like the skill (testrail-qa/) with SKILL.md at its top, the
 layout the Claude apps expect when a skill is uploaded. Entries are written in a fixed order
-with a fixed timestamp and LF line endings, so the same commit gives a byte-identical zip on
-any operating system.
+with a fixed timestamp and LF line endings, so the same commit gives a zip with identical
+contents on any operating system (the compressed bytes may differ with the zlib version).
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ FILES = {
     f"{SKILL}/SKILL.md": f"skills/{SKILL}/SKILL.md",
     f"{SKILL}/LICENSE": "LICENSE",
 }
-_FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 
 
 def build(out_dir: Path, root: Path | None = None) -> Path:
@@ -33,11 +32,7 @@ def build(out_dir: Path, root: Path | None = None) -> Path:
     target = out_dir / f"pestrail-skill-{version}.zip"
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, source in FILES.items():
-            info = zipfile.ZipInfo(name, date_time=_FIXED_TIME)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            text = (root / source).read_bytes().replace(b"\r\n", b"\n")
-            archive.writestr(info, text)
+            release_check.write_zip_entry(archive, name, (root / source).read_bytes())
     return target
 
 
@@ -47,7 +42,7 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         print(build(Path(argv[1])))
-    except (release_check.ReleaseError, OSError, ValueError) as exc:
+    except (release_check.ReleaseError, OSError) as exc:
         print(f"skill build failed: {exc}", file=sys.stderr)
         return 1
     return 0

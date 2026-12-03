@@ -7,17 +7,19 @@ runs are not touched. Every case is validated before the first one is sent.
 
 from __future__ import annotations
 
-import json
 import re
+import unicodedata
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError
 
 from .client import TestRailError
-from .ids import parse_id, parse_optional_id
+from .ids import MAX_ID_DIGITS, parse_id, parse_optional_id
 from .read_tools import OptSuiteId, ProjectId
 from .scope import enforce_write_scope
+from .serialize import to_json_text
+from .write_tools import DRY_RUN_NOTE, DryRun, check_custom_keys, value_chars
 
 if TYPE_CHECKING:
     from .server import Registry
@@ -31,12 +33,16 @@ MAX_ESTIMATE_CHARS = 64
 #: Text fields have no TestRail limit; pestrail caps them like custom result fields.
 MAX_TEXT_CHARS = 10_000
 MAX_STEPS = 100
-MAX_CUSTOM_FIELDS = 50
-MAX_CUSTOM_KEY_CHARS = 64
 #: Existing cases read from the section for the duplicate check.
 MAX_DUPLICATE_SCAN = 5_000
 #: Sections read to confirm the target section belongs to the project.
 MAX_SECTIONS_SCAN = 10_000
+#: Hard caps on what is sent (JSON characters), whatever the output budget allows: one
+#: case, and all cases of one call.
+MAX_CASE_CHARS = 50_000
+MAX_CALL_CHARS = 100_000
+#: How deeply a custom field value may nest (a Steps field is a list of objects: 2).
+MAX_VALUE_DEPTH = 3
 
 #: Named parameters -> TestRail's standard field system names and field type IDs
 #: (3 = Text, 10 = Steps).
@@ -65,14 +71,17 @@ class Step(BaseModel):
 
 
 Title = Annotated[str, Field(min_length=1, max_length=MAX_TITLE_CHARS)]
+# Strict: true/false must not become the ID 1/0.
 Template = Annotated[
-    int | str | None, Field(description="Template ID or name (see get_templates).")
+    StrictInt | StrictStr | None, Field(description="Template ID or name (see get_templates).")
 ]
 CaseType = Annotated[
-    int | str | None, Field(description="Case type ID or name (see get_case_types).")
+    StrictInt | StrictStr | None,
+    Field(description="Case type ID or name (see get_case_types)."),
 ]
 Priority = Annotated[
-    int | str | None, Field(description="Priority ID or name (see get_priorities).")
+    StrictInt | StrictStr | None,
+    Field(description="Priority ID or name (see get_priorities)."),
 ]
 Estimate = Annotated[
     str | None, Field(max_length=MAX_ESTIMATE_CHARS, description="e.g. '30s', '1m 45s'.")
@@ -91,9 +100,6 @@ Expected = Annotated[
 SectionId = Annotated[int | str, Field(description="Section the case goes into.")]
 AllowDuplicate = Annotated[
     bool, Field(description="Create even if the section already has a case with this title.")
-]
-DryRun = Annotated[
-    bool, Field(description="Run every check and return the exact request, send nothing.")
 ]
 CaseCustomFields = Annotated[
     dict[str, Any] | None,
@@ -122,35 +128,70 @@ class NewCase(BaseModel):
 
 
 def _normalize_title(title: str) -> str:
-    return re.sub(r"\s+", " ", title).strip().casefold()
+    """The form titles are compared in for the duplicate check: compatibility characters
+    folded (NFKC: full-width letters, ligatures), invisible format characters (zero-width
+    space, joiners, direction marks) dropped, whitespace collapsed, case ignored."""
+    text = unicodedata.normalize("NFKC", title)
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def _item_id(item: Any) -> int | None:
+    value = item.get("id") if isinstance(item, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _resolve(value: int | str, items: Sequence[dict[str, Any]], what: str) -> int:
-    """An ID or a (case-insensitive) name -> the ID of an item that really exists."""
-    if isinstance(value, bool):
-        raise TestRailError(f"Invalid {what} {value!r}.")
-    text = str(value).strip()
-    for item in items:
-        if not isinstance(item, dict) or "id" not in item:
-            continue
-        if text.isdigit() and int(text) == item["id"]:
-            return int(item["id"])
-        if str(item.get("name", "")).strip().casefold() == text.casefold():
-            return int(item["id"])
+    """An ID or a (case-insensitive) name -> the ID of an item that really exists.
+
+    A number, or text of plain digits 0-9, is matched as an ID first, so an item named
+    "2" can't stand in for ID 2. A name that several items share is refused.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise TestRailError(f"Invalid {what} {value!r}: give its ID or name.")
+    known_ids = {_item_id(item) for item in items} - {None}
+    if isinstance(value, int):
+        if value in known_ids:
+            return value
+        text = str(value)
+    else:
+        text = value.strip()
+        plain_digits = text.isascii() and text.isdigit() and len(text) <= MAX_ID_DIGITS
+        if plain_digits and int(text) in known_ids:
+            return int(text)
+        wanted = text.casefold()
+        matches = sorted(
+            {
+                item_id
+                for item in items
+                if (item_id := _item_id(item)) is not None
+                and str(item.get("name", "")).strip().casefold() == wanted
+            }
+        )
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            ids = ", ".join(str(i) for i in matches)
+            raise TestRailError(
+                f"The {what} name {text[:60]!r} is used by several entries (IDs {ids}): "
+                "give the ID."
+            )
     known = ", ".join(f"{i.get('id')}={i.get('name')}" for i in items if isinstance(i, dict))
     raise TestRailError(f"Unknown {what} {text[:60]!r}. Valid: {known or '(none)'}.")
 
 
-def _applies(field: dict[str, Any], project_id: int, template_id: int | None) -> bool:
-    """Whether an active case field is used in this project and template."""
+def _applies(field: dict[str, Any], project_id: int, template_id: int) -> bool:
+    """Whether an active case field is used in this project and template.
+
+    include_all=false with a template_ids list means only those templates (an empty list:
+    none). Only when TestRail sends neither is the field taken to apply to all templates.
+    """
     if field.get("is_active") is False:
         return False
     templates = field.get("template_ids")
     if (
-        template_id is not None
+        isinstance(templates, list)
         and not field.get("include_all")
-        and isinstance(templates, list)
-        and templates
         and template_id not in templates
     ):
         return False
@@ -170,13 +211,53 @@ def _config_for(field: dict[str, Any], project_id: int) -> dict[str, Any] | None
     return None
 
 
-def _value_chars(value: Any) -> int:
-    if isinstance(value, str):
-        return len(value)
-    try:
-        return len(json.dumps(value, ensure_ascii=False, default=str))
-    except (TypeError, ValueError) as exc:
-        raise TestRailError(f"Field value could not be measured: {type(value).__name__}.") from exc
+def _depth(value: Any) -> int:
+    """How deeply lists/objects nest in ``value`` (a plain value: 0). Iterative, so a
+    hostile value can't exhaust the recursion limit."""
+    deepest = 0
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, (dict, list)):
+            depth += 1
+            deepest = max(deepest, depth)
+            if deepest > MAX_VALUE_DEPTH:
+                break
+            children = node.values() if isinstance(node, dict) else node
+            stack.extend((child, depth) for child in children)
+    return deepest
+
+
+def _check_step_count(count: int) -> None:
+    if count > MAX_STEPS:
+        raise TestRailError(f"At most {MAX_STEPS} steps per case ({count} given).")
+
+
+def _step_dicts(steps: Sequence[Step]) -> list[dict[str, str]]:
+    """Steps as TestRail takes them: {content} or {content, expected}."""
+    return [
+        {"content": s.content, **({"expected": s.expected} if s.expected else {})} for s in steps
+    ]
+
+
+def _steps(value: Any, label: str) -> list[dict[str, str]]:
+    """A Steps field's value, checked like the steps parameter: 1-MAX_STEPS steps, each
+    exactly {content, expected?} (no other keys, e.g. no shared step references)."""
+    if not isinstance(value, list) or not value:
+        raise TestRailError(f"{label} must be a list of steps, each {{content, expected}}.")
+    _check_step_count(len(value))  # before validating each one
+    steps: list[Step] = []
+    for number, raw in enumerate(value, 1):
+        try:
+            steps.append(Step.model_validate(raw, strict=True))
+        except ValidationError as exc:
+            problem = exc.errors()[0]
+            where = ".".join(str(part) for part in problem.get("loc", ())) or "step"
+            raise TestRailError(
+                f"{label}, step {number}: {where}: {problem.get('msg', 'invalid')}. A step "
+                "is {content, expected} and nothing else."
+            ) from None
+    return _step_dicts(steps)
 
 
 def build_case_body(
@@ -194,17 +275,23 @@ def build_case_body(
     template; required fields must be present; sizes are capped. Nothing is sent here.
     """
     title = re.sub(r"\s+", " ", case.title).strip()
-    if not title:
-        raise TestRailError("A test case needs a title.")
+    if not _normalize_title(title):
+        raise TestRailError("A test case needs a title (visible text).")
     body: dict[str, Any] = {"title": title}
 
-    template_id = None
     if case.template is not None and case.template != "":
         template_id = _resolve(case.template, templates, "template")
-        body["template_id"] = template_id
-    else:  # TestRail uses the project's default template
-        default = next((t for t in templates if isinstance(t, dict) and t.get("is_default")), None)
-        template_id = int(default["id"]) if default and "id" in default else None
+    else:
+        defaults = [t for t in templates if isinstance(t, dict) and t.get("is_default")]
+        default_id = _item_id(defaults[0]) if len(defaults) == 1 else None
+        if default_id is None:
+            raise TestRailError(
+                "Could not tell this project's default template: pass template (see get_templates)."
+            )
+        template_id = default_id
+    # Always sent: the fields were checked against this template, so TestRail must not
+    # pick a different one.
+    body["template_id"] = template_id
     if case.case_type is not None and case.case_type != "":
         body["type_id"] = _resolve(case.case_type, case_types, "case type")
     if case.priority is not None and case.priority != "":
@@ -237,17 +324,13 @@ def build_case_body(
     if isinstance(case.steps, list):
         if not case.steps:
             raise TestRailError("steps is empty: give at least one step or leave it out.")
-        if len(case.steps) > MAX_STEPS:
-            raise TestRailError(f"At most {MAX_STEPS} steps per case ({len(case.steps)} given).")
+        _check_step_count(len(case.steps))
         if case.expected:
             raise TestRailError(
                 "With a list of steps, put each expected result in its step ('expected')."
             )
         usable(STEPS_LIST, "Steps", STEPS_TYPE)
-        body[STEPS_LIST] = [
-            {"content": s.content, **({"expected": s.expected} if s.expected else {})}
-            for s in case.steps
-        ]
+        body[STEPS_LIST] = _step_dicts(case.steps)
     elif isinstance(case.steps, str) and case.steps.strip():
         if len(case.steps) > MAX_TEXT_CHARS:
             raise TestRailError(f"steps exceeds {MAX_TEXT_CHARS} characters.")
@@ -258,14 +341,8 @@ def build_case_body(
         body[EXPECTED] = case.expected
 
     custom = case.custom_fields or {}
-    if len(custom) > MAX_CUSTOM_FIELDS:
-        raise TestRailError(f"At most {MAX_CUSTOM_FIELDS} custom fields are allowed.")
+    check_custom_keys(custom, "case")
     for key, value in custom.items():
-        if len(key) > MAX_CUSTOM_KEY_CHARS or not key.startswith("custom_") or key == "custom_":
-            raise TestRailError(
-                f"Custom field key {key[:70]!r} must be a case field's system name starting "
-                "with 'custom_' (see get_case_fields)."
-            )
         if key in _NAMED_FIELDS and key in body:
             raise TestRailError(
                 f"{key} is given twice (as a named parameter and in custom_fields)."
@@ -276,7 +353,13 @@ def build_case_body(
                 f"Unknown or unused case field {key!r} for this project/template (see "
                 "get_case_fields)."
             )
-        if _value_chars(value) > MAX_TEXT_CHARS:
+        if _depth(value) > MAX_VALUE_DEPTH:
+            raise TestRailError(f"Custom field {key!r} is nested too deeply.")
+        if field.get("type_id") == STEPS_TYPE:
+            # Same rules as the steps parameter, whichever way the steps arrive.
+            body[key] = _steps(value, f"Custom field {key!r}")
+            continue
+        if value_chars(value) > MAX_TEXT_CHARS:
             raise TestRailError(f"Custom field {key!r} exceeds {MAX_TEXT_CHARS} characters.")
         body[key] = value
 
@@ -294,7 +377,34 @@ def build_case_body(
             + ", ".join(sorted(missing))
             + ". Pass them in custom_fields (or the named parameters)."
         )
+    size = value_chars(body)
+    if size > MAX_CASE_CHARS:
+        raise TestRailError(
+            f"Test case {title[:80]!r} is too large ({size} characters, at most "
+            f"{MAX_CASE_CHARS}). Shorten its texts or steps."
+        )
     return body
+
+
+def _preview(sec: int, bodies: list[dict[str, Any]]) -> dict[str, Any]:
+    """The dry-run reply: exactly the requests a real call would send."""
+    return {
+        "dry_run": True,
+        "requests": [{"http": "POST", "endpoint": f"add_case/{sec}", "body": b} for b in bodies],
+        "count": len(bodies),
+        "note": DRY_RUN_NOTE,
+    }
+
+
+def _created(case: Any, sec: int) -> dict[str, Any]:
+    """What the reply says about a case TestRail created."""
+    data = case if isinstance(case, dict) else {}
+    case_id = data.get("id")
+    return {
+        "case_id": f"C{case_id}" if isinstance(case_id, int) else case_id,
+        "title": data.get("title"),
+        "section_id": data.get("section_id", sec),
+    }
 
 
 # --------------------------------------------------------------------------- tools
@@ -338,6 +448,23 @@ def register(reg: Registry) -> None:
                 + (f" (suite {sid})" if sid else "")
                 + ". Use get_sections to find it (projects with several suites need suite_id)."
             )
+        # Don't rely on TestRail alone to tie the suite to the project: confirm it.
+        section_suite = section.get("suite_id")
+        suite_id_of_section = (
+            section_suite
+            if isinstance(section_suite, int) and not isinstance(section_suite, bool)
+            else sid
+        )
+        if suite_id_of_section is None or (sid is not None and suite_id_of_section != sid):
+            raise TestRailError(
+                f"Could not confirm which suite section {sec} belongs to; nothing was sent."
+            )
+        suite = await client.get("get_suite", suite_id_of_section)
+        if not isinstance(suite, dict) or suite.get("project_id") != pid:
+            raise TestRailError(
+                f"Section {sec} is in suite {suite_id_of_section}, which is not part of "
+                f"project {pid}; nothing was sent."
+            )
 
         fields = await client.get("get_case_fields") or []
         templates, _ = await client.get_page("get_templates", pid, key="templates")
@@ -358,6 +485,22 @@ def register(reg: Registry) -> None:
             )
             for case in cases
         ]
+        total = sum(value_chars(body) for body in bodies)
+        if total > MAX_CALL_CHARS:
+            raise TestRailError(
+                f"These test cases are too large together ({total} characters, at most "
+                f"{MAX_CALL_CHARS} per call). Send fewer at a time; nothing was sent."
+            )
+        # The user must be able to see everything that would be created: if the preview
+        # would be cut to fit the output budget, refuse (dry run and real call alike).
+        preview_chars = len(to_json_text(_preview(sec, bodies)))
+        if preview_chars > config.max_output_chars:
+            raise TestRailError(
+                f"These test cases are too large to show in full ({preview_chars} characters; "
+                f"the output budget is {config.max_output_chars}), so they can't be reviewed "
+                "before sending. Send fewer cases per call or shorten their texts; nothing "
+                "was sent."
+            )
 
         if not allow_duplicate:
             seen: set[str] = set()
@@ -373,7 +516,7 @@ def register(reg: Registry) -> None:
                 "get_cases",
                 pid,
                 key="cases",
-                params={"suite_id": section.get("suite_id") or sid, "section_id": sec},
+                params={"suite_id": suite_id_of_section, "section_id": sec},
                 max_items=MAX_DUPLICATE_SCAN,
             )
             if truncated:
@@ -391,25 +534,6 @@ def register(reg: Registry) -> None:
                     "allow_duplicate=true if a second one is intended."
                 )
         return sec, bodies
-
-    def _preview(sec: int, bodies: list[dict[str, Any]]) -> dict[str, Any]:
-        return {
-            "dry_run": True,
-            "requests": [
-                {"http": "POST", "endpoint": f"add_case/{sec}", "body": b} for b in bodies
-            ],
-            "count": len(bodies),
-            "note": "Dry run: nothing was sent to TestRail. Call again without dry_run to do it.",
-        }
-
-    def _created(case: Any, sec: int) -> dict[str, Any]:
-        data = case if isinstance(case, dict) else {}
-        case_id = data.get("id")
-        return {
-            "case_id": f"C{case_id}" if isinstance(case_id, int) else case_id,
-            "title": data.get("title"),
-            "section_id": data.get("section_id", sec),
-        }
 
     @reg.write
     async def add_case(

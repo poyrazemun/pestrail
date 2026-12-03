@@ -6,14 +6,16 @@ Nothing here deletes, edits or closes anything; every call only *adds* data.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import shaping as sh
-from .attachments import MAX_ATTACHMENT_BYTES, validate_attachment_path
+from .attachments import read_attachment, validate_attachment_path
 from .client import TestRailError
 from .ids import parse_id, parse_optional_id, resolve_status
 from .read_tools import CaseId, PlanId, RunId, TestId
@@ -110,16 +112,28 @@ def _reject_if_too_long(value: str, name: str, limit: int) -> str:
     return value
 
 
-def _custom_value_chars(value: Any) -> int:
+def value_chars(value: Any) -> int:
+    """Characters a field value takes as JSON (a text: its length)."""
     if isinstance(value, str):
-        return len(value)
-    if isinstance(value, (bytes, bytearray)):
         return len(value)
     try:
         return len(json.dumps(value, ensure_ascii=False, default=str))
     except (TypeError, ValueError) as exc:
-        kind = type(value).__name__
-        raise TestRailError(f"Custom field value could not be measured: {kind}.") from exc
+        raise TestRailError(f"Field value could not be measured: {type(value).__name__}.") from exc
+
+
+def check_custom_keys(fields: Mapping[str, Any], kind: str) -> None:
+    """Custom fields of a result or case (``kind``): at most MAX_CUSTOM_FIELDS, each key a
+    system name starting with 'custom_' of at most MAX_CUSTOM_KEY_CHARS characters."""
+    if len(fields) > MAX_CUSTOM_FIELDS:
+        raise TestRailError(f"At most {MAX_CUSTOM_FIELDS} custom fields are allowed.")
+    for key in fields:
+        if len(key) > MAX_CUSTOM_KEY_CHARS or not key.startswith("custom_") or key == "custom_":
+            raise TestRailError(
+                f"Custom field key {key[:70]!r} must be a {kind} field's system name starting "
+                f"with 'custom_', at most {MAX_CUSTOM_KEY_CHARS} characters (see "
+                f"get_{kind}_fields)."
+            )
 
 
 def build_result_body(
@@ -153,19 +167,9 @@ def build_result_body(
             raise TestRailError("assigned_to_id must be a positive user ID.")
         body["assignedto_id"] = assigned_to_id
     fields = custom_fields or {}
-    if len(fields) > MAX_CUSTOM_FIELDS:
-        raise TestRailError(f"At most {MAX_CUSTOM_FIELDS} custom fields are allowed.")
+    check_custom_keys(fields, "result")
     for key, value in fields.items():
-        if not key.startswith("custom_") or key == "custom_":
-            raise TestRailError(
-                f"Custom field key {key!r} must be a system name starting with 'custom_' "
-                "(see get_result_fields)."
-            )
-        if len(key) > MAX_CUSTOM_KEY_CHARS:
-            raise TestRailError(
-                f"Custom field key {key!r} exceeds {MAX_CUSTOM_KEY_CHARS} characters."
-            )
-        size = _custom_value_chars(value)
+        size = value_chars(value)
         if size > MAX_CUSTOM_VALUE_CHARS:
             raise TestRailError(
                 f"Custom field {key!r} exceeds {MAX_CUSTOM_VALUE_CHARS} characters ({size} given)."
@@ -198,12 +202,9 @@ def register(reg: Registry) -> None:
         return await client.get_statuses()
 
     async def _check_file(path: str) -> Path:
+        # The size limit is validate_attachment_path's default: TestRail's 256 MB.
         return await asyncio.to_thread(
-            validate_attachment_path,
-            path,
-            roots,
-            max_bytes=MAX_ATTACHMENT_BYTES,
-            allow_any_path=allow_any_path,
+            validate_attachment_path, path, roots, allow_any_path=allow_any_path
         )
 
     # result_id -> run_id for results this server created. TestRail has no single-result
@@ -220,14 +221,21 @@ def register(reg: Registry) -> None:
             while len(known_result_runs) > MAX_REMEMBERED_RESULTS:
                 known_result_runs.pop(next(iter(known_result_runs)))
 
-    async def _scope(**kwargs: Any) -> int | None:
-        return await enforce_write_scope(
-            client, reg.config, known_result_runs=known_result_runs, **kwargs
-        )
+    # enforce_write_scope with this server's client, config and remembered results; its
+    # keyword arguments stay type-checked.
+    _scope = functools.partial(
+        enforce_write_scope, client, reg.config, known_result_runs=known_result_runs
+    )
 
     async def _upload(method: str, *ids: int | str, file_path: str) -> dict[str, Any]:
         resolved = await _check_file(file_path)
-        data = await client.upload(method, *ids, file_path=resolved)
+        # read_attachment re-checks the file it opened (it may have been swapped meanwhile).
+        data = await client.upload(
+            method,
+            *ids,
+            file_path=resolved,
+            reader=lambda path, limit: read_attachment(path, roots, limit),
+        )
         size_bytes = await asyncio.to_thread(lambda: resolved.stat().st_size)
         return {
             "attachment_id": (data or {}).get("attachment_id"),
@@ -498,7 +506,7 @@ def register(reg: Registry) -> None:
         # The write scope is checked through the plan, so the entry must really be in it:
         # otherwise an entry of a plan in another project could be targeted.
         plan = await client.get("get_plan", pid)
-        entries = (plan or {}).get("entries") or [] if isinstance(plan, dict) else []
+        entries = (plan.get("entries") or []) if isinstance(plan, dict) else []
         if not any(
             str(e.get("id", "")).lower() == entry.lower() for e in entries if isinstance(e, dict)
         ):

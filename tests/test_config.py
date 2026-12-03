@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from pestrail import __main__ as entry
 from pestrail.config import (
+    SAFETY_KEYS,
     ConfigError,
     Secret,
     apply_env_file,
@@ -15,6 +17,8 @@ from pestrail.config import (
     parse_allowed_ids,
     user_config_dir,
 )
+
+from .conftest import FAKE_KEY
 
 BASE_ENV = {
     "TESTRAIL_URL": "https://testrail.invalid/",
@@ -318,8 +322,9 @@ def test_env_file_default_is_per_user_not_cwd():
     assert path != Path.cwd() / ".env"
 
 
-def test_env_file_explicit_and_disabled():
-    assert env_file_location({"PESTRAIL_ENV_FILE": "my.env"}) == (Path("my.env"), True)
+def test_env_file_explicit_and_disabled(tmp_path):
+    target = tmp_path / "my.env"
+    assert env_file_location({"PESTRAIL_ENV_FILE": str(target)}) == (target, True)
     assert env_file_location({"PESTRAIL_ENV_FILE": "NONE"}) == (None, True)
     assert env_file_location({"PESTRAIL_ENV_FILE": os.devnull}) == (None, True)
 
@@ -349,3 +354,78 @@ def test_timeout_upper_bound():
         load_config({**BASE_ENV, "TESTRAIL_TIMEOUT": "601"})
     with pytest.raises(ConfigError, match="at most"):
         load_config({**BASE_ENV, "TESTRAIL_UPLOAD_TIMEOUT": "3601"})
+
+
+# ----------------------------------------------------------------- 77: .env safety keys
+
+
+@pytest.mark.parametrize("key", SAFETY_KEYS)
+def test_env_file_cannot_change_safety_settings_when_the_key_is_in_the_environment(key):
+    environ = {"TESTRAIL_API_KEY": FAKE_KEY}
+    with pytest.raises(ConfigError, match=key):
+        apply_env_file({key: "x"}, environ)
+    assert key not in environ
+
+
+@pytest.mark.parametrize("key", SAFETY_KEYS)
+def test_env_file_may_hold_safety_settings_together_with_the_key(key):
+    environ: dict[str, str] = {}
+    apply_env_file({"TESTRAIL_API_KEY": FAKE_KEY, key: "x"}, environ)
+    assert environ[key] == "x"
+
+
+def test_safety_settings_from_the_real_environment_still_win():
+    environ = {"TESTRAIL_API_KEY": FAKE_KEY, "TESTRAIL_READ_ONLY": "true"}
+    apply_env_file({"TESTRAIL_READ_ONLY": "true"}, environ)  # same key set in both: env wins
+    assert environ["TESTRAIL_READ_ONLY"] == "true"
+
+
+@pytest.mark.parametrize("value", ["my.env", os.path.join("sub", ".env"), "./.env"])
+def test_relative_env_file_paths_are_refused(value, monkeypatch):
+    with pytest.raises(ConfigError, match="absolute"):
+        env_file_location({"PESTRAIL_ENV_FILE": value})
+    monkeypatch.setenv("PESTRAIL_ENV_FILE", value)
+    with pytest.raises(ConfigError, match="absolute"):
+        entry._load_dotenv()
+
+
+# ----------------------------------------------------------------- 79: TESTRAIL_URL
+
+
+@pytest.mark.parametrize(
+    "url", ["https://testrail.invalid?", "https://testrail.invalid#", "https://x.invalid/a?b"]
+)
+def test_urls_with_a_query_or_fragment_are_refused(url):
+    with pytest.raises(ConfigError, match="without '\\?' or '#'"):
+        normalize_url(url)
+
+
+def test_index_php_suffixes_are_still_accepted():
+    assert normalize_url("https://testrail.invalid/index.php?/api/v2") == "https://testrail.invalid"
+    assert normalize_url("https://testrail.invalid/index.php?") == "https://testrail.invalid"
+
+
+# ----------------------------------------------------------------- code review: log level
+
+
+@pytest.mark.parametrize("value", ["debug", " Info ", "WARNING"])
+def test_log_level_accepts_any_case(value, monkeypatch):
+    seen: list[str] = []
+
+    def stop(level: str) -> None:
+        seen.append(level)
+        raise SystemExit(0)
+
+    monkeypatch.setenv("PESTRAIL_LOG_LEVEL", value)
+    monkeypatch.setattr(entry, "configure_logging", stop)
+    with pytest.raises(SystemExit):
+        entry.main([])
+    assert seen == [value.strip().upper()]
+
+
+def test_unknown_log_level_is_a_clean_error(monkeypatch, capsys):
+    monkeypatch.setenv("PESTRAIL_LOG_LEVEL", "verbose")
+    with pytest.raises(SystemExit) as exc:
+        entry.main([])
+    assert exc.value.code == 2
+    assert "PESTRAIL_LOG_LEVEL must be one of" in capsys.readouterr().err

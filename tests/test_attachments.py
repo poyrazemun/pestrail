@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
-from pestrail.attachments import AttachmentError, validate_attachment_path
+from pestrail.attachments import AttachmentError, read_attachment, validate_attachment_path
+from pestrail.client import TestRailClient
+from pestrail.server import create_server
+
+from .conftest import API, _no_sleep, make_config, text_of
 
 
 @pytest.fixture
@@ -129,3 +137,88 @@ def test_windows_case_insensitive_root(layout):
     root, inside, _, _ = layout
     upper_root = Path(str(root).upper())
     assert validate_attachment_path(str(inside), [upper_root]) == inside.resolve()
+
+
+# ----------------------------------------------------------------- 78: upload swap
+
+
+@pytest.fixture
+def folders(tmp_path: Path) -> tuple[Path, Path]:
+    root = tmp_path / "allowed"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "ok.log").write_text("fine", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "ok.log").write_text("SECRET", encoding="utf-8")
+    return root.resolve(), outside.resolve()
+
+
+def test_an_unchanged_file_is_read(folders):
+    root, _ = folders
+    path = validate_attachment_path(str(root / "sub" / "ok.log"), [root])
+    assert read_attachment(path, [root], 1_000) == b"fine"
+
+
+def test_a_file_swapped_after_the_check_is_refused(folders, monkeypatch):
+    root, outside = folders
+    path = validate_attachment_path(str(root / "sub" / "ok.log"), [root])
+    real_open = os.open
+    # Between the check and the read, another file sits at that name (then it is put back).
+    monkeypatch.setattr(os, "open", lambda p, flags, *a: real_open(outside / "ok.log", flags, *a))
+    with pytest.raises(AttachmentError, match="changed while it was being read"):
+        read_attachment(path, [root], 1_000)
+
+
+def test_a_path_that_now_leads_outside_the_roots_is_refused(folders, monkeypatch):
+    root, outside = folders
+    path = validate_attachment_path(str(root / "sub" / "ok.log"), [root])
+    real_resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: (
+        outside / "ok.log" if self == path else real_resolve(self, strict=strict)))  # fmt: skip
+    with pytest.raises(AttachmentError, match="changed while it was being read"):
+        read_attachment(path, [root], 1_000)
+
+
+def test_a_folder_replaced_by_a_link_is_refused(folders):
+    root, outside = folders
+    path = validate_attachment_path(str(root / "sub" / "ok.log"), [root])
+    (root / "sub" / "ok.log").unlink()
+    (root / "sub").rmdir()
+    try:
+        os.symlink(outside, root / "sub", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not permitted here")
+    with pytest.raises(AttachmentError, match="changed while it was being read"):
+        read_attachment(path, [root], 1_000)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes: POSIX only")
+def test_a_pipe_in_place_of_the_file_does_not_hang(folders):
+    root, _ = folders
+    path = validate_attachment_path(str(root / "sub" / "ok.log"), [root])
+    path.unlink()
+    getattr(os, "mkfifo")(path)  # noqa: B009  (POSIX only; mypy also checks on Windows)
+    with pytest.raises(AttachmentError, match="Not a regular file"):
+        read_attachment(path, [root], 1_000)
+
+
+def test_upload_tools_read_through_the_re_check(folders, mock_api, monkeypatch):
+    root, _ = folders
+    calls: list[Path] = []
+    original = read_attachment
+
+    def spy(path: Path, roots: Any, limit: int) -> bytes:
+        calls.append(path)
+        return original(path, roots, limit)
+
+    from pestrail import write_tools
+
+    monkeypatch.setattr(write_tools, "read_attachment", spy)
+    mock_api.post(API + "add_attachment_to_run/1").mock(
+        return_value=httpx.Response(200, json={"attachment_id": 9})
+    )
+    config = make_config(roots=(root,))
+    server = create_server(config, TestRailClient(config, sleep=_no_sleep))
+    args = {"run_id": 1, "file_path": str(root / "sub" / "ok.log")}
+    out = json.loads(text_of(asyncio.run(server.call_tool("add_attachment_to_run", args))))
+    assert out["attachment_id"] == 9 and calls == [root / "sub" / "ok.log"]
