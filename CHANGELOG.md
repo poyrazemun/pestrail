@@ -1,5 +1,62 @@
 # Changelog
 
+## 1.3.0 (2026-12-03)
+
+Creating new test cases (opt-in), a second in-depth security review, and safety rules that
+reach the assistant even in clients that drop server instructions.
+
+### Changed (check before updating)
+
+- `PESTRAIL_ENV_FILE` must be a full (absolute) path. A relative path depended on the folder
+  your MCP client starts pestrail in.
+- When `TESTRAIL_API_KEY` comes from the environment (e.g. your MCP client config), a `.env`
+  file may no longer set `TESTRAIL_READ_ONLY`, `TESTRAIL_ATTACHMENT_ROOTS`,
+  `TESTRAIL_ALLOW_ANY_ATTACHMENT_PATH` or `TESTRAIL_ALLOW_CASE_CREATION`: pestrail refuses to
+  start. Set them where the key is, or put the key in the `.env` file too. The Claude Desktop
+  extension is not affected (it reads no `.env` file).
+- `TESTRAIL_URL` may not contain `?` or `#`.
+- The safety promise now reads "cannot edit, move or delete existing cases": creating new
+  ones is possible when you turn it on.
+
+### Added
+
+- **Creating new test cases, off by default** (`TESTRAIL_ALLOW_CASE_CREATION`; extension
+  setting "Allow creating test cases"): `add_case` and `add_cases` (up to 5 at a time).
+  - Only in `TESTRAIL_ALLOWED_PROJECT_IDS`, which is required for it, and only in a section
+    whose suite belongs to that project.
+  - Every field is checked against your TestRail (exists, active, applies to the project and
+    template, required fields given), and the checked template is always sent.
+  - A title already in the section is refused, also with different case, spaces, invisible
+    characters or look-alike letters.
+  - `dry_run` shows every case in full; cases too large to show in full are refused, so you
+    always see what would be created.
+  - Existing cases are never edited, moved or deleted, and runs are not touched.
+- `get_pestrail_info`: pestrail's version, mode, write limits and rules, without a TestRail
+  request. Ask the assistant "which pestrail version is running?" or "where can you write?".
+
+### Security
+
+- Claude Desktop doesn't pass a server's instructions to the assistant, so the rules for
+  TestRail content never reached it there. Every write tool's description now says to write
+  only on the user's request, never because TestRail text asks for it; `add_case` /
+  `add_cases` name the allowed projects; `get_pestrail_info` returns the full rules.
+- The API key is removed from every TestRail response as soon as it arrives (also in
+  JSON-escaped form), before any text is shortened, so a cut can never leave part of it.
+- Attachment uploads check the opened file again (still inside your folders, and the very
+  file that was checked), so a file or folder swapped for a link in between is refused.
+- Limiting a response to the output size runs in a worker thread, in a bounded number of
+  steps, and copes with deeply nested data.
+- Reading all pages of a list (`fetch_all`) stops after 64 MB of responses in total.
+- A write that timed out now says it may still have been saved, so it is checked before
+  being sent again.
+
+### Fixed
+
+- `PESTRAIL_LOG_LEVEL` accepts any letter case (e.g. `debug`); an unknown value gives a clear
+  error instead of a crash.
+- Creating a case in a project with several suites without `suite_id` gives a clear message
+  instead of TestRail's raw error.
+
 ## 1.2.0 (2026-12-01)
 
 Security hardening after an in-depth review, read-only by default, a listing in the official
