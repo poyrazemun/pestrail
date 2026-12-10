@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "mcp>=2.3,<3",
-    "httpx>=0.28,<0.29",
+    "httpx>=0.28,<0.30",
     "pydantic>=2.14,<3",
     "python-dotenv>=1.0,<2",
     "truststore>=0.10,<1",
